@@ -696,6 +696,10 @@ public:
   uint32_t _last_sent_fp = 0;
   uint8_t  _last_rx_path[32] = {0};
   uint8_t  _last_rx_path_n  = 0;
+#if APEX_EXTRAS
+  uint8_t  _apex_rx_hops  = 0xFF;   // APEX: hops of the frame logRxRaw saw last
+  bool     _apex_rx_flood = false;
+#endif
   uint16_t _last_rx_scope     = 0;     // transport_codes[0] of the last RX flood ("scope")
   bool     _last_rx_scope_home = false; // that code verified against OUR region key (#259)
   // Which REGISTERED region that code verified against (#271): a stable slot,

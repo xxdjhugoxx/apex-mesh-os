@@ -2,6 +2,9 @@
 // The MyMesh stand-in (see WebMesh.h). The table semantics below mirror BaseChatMesh /
 // src/MyMesh.h one for one (same return values, same UI callbacks in the same order),
 // so the UI cannot tell this mirror from a device's. Network work goes to the backend.
+#if APEX_EXTRAS
+#include "../../src/ui-touch/ApexDelivery.h"   // APEX Mesh OS (MIT)
+#endif
 #include "WebMesh.h"
 #if defined(WADA_ZERO)
 // web/zero/zero_ctl.cpp: wadamesh-cli's `tail` and the on-message hook.
@@ -721,6 +724,14 @@ int MyMesh::sendMessage(const ContactInfo& recipient, uint32_t timestamp, uint8_
     if (out_packet_hash4) *out_packet_hash4 = _last_txt_hash4;
     if (out_dbg) { *out_dbg = TxtTxDebugInfo{}; out_dbg->uniq_ts = timestamp; out_dbg->packet_hash4 = _last_txt_hash4; }
     if (fp && r == MSG_SEND_SENT_FLOOD) trackSentFp(fp);
+#if APEX_EXTRAS
+    {   // APEX: the browser node took it (queued + on air at once); the ACK comes via beAck
+      uint8_t key[apex::DLV_KEY] = {};
+      memcpy(key, &_last_txt_hash4, sizeof _last_txt_hash4);
+      apex::deliveryTable().onQueued(expected_ack, key, est_timeout, millis());
+      apex::deliveryTable().onTx(key);
+    }
+#endif
   }
   return r;
 }
@@ -954,7 +965,13 @@ void MyMesh::beRoomMessage(const uint8_t room_pub_key[32], const char* author, u
   zeroOnIncoming(2, author, -1, room->name, text, path_len, snr_q4, rssi);
 #endif
 }
-void MyMesh::beAck(uint32_t expected_ack) { if (_ui) _ui->onMessageAcked(expected_ack); }
+void MyMesh::beAck(uint32_t expected_ack) {
+#if APEX_EXTRAS
+  if (const apex::DEntry* e = apex::deliveryTable().find(expected_ack))   // APEX: round trip; hops unknown here
+    apex::deliveryTable().onAck(expected_ack, millis() - e->queued_ms, 0xFF);
+#endif
+  if (_ui) _ui->onMessageAcked(expected_ack);
+}
 // src/MyMesh.h uiCountEcho: count one echo, remember which repeater re-flooded it.
 void MyMesh::beRepeatHeard(uint32_t sent_fp, const uint8_t* hop, uint8_t hop_sz) {
   for (int i = 0; i < UI_ECHO_SLOTS; i++) {

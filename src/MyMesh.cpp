@@ -1,3 +1,6 @@
+#if APEX_EXTRAS
+#include "ui-touch/ApexDelivery.h"   // APEX Mesh OS: read-only delivery status (MIT)
+#endif
 #include "MyMesh.h"
 #include <esp_heap_caps.h>
 
@@ -2001,6 +2004,10 @@ int MyMesh::sendMessage(const ContactInfo& recipient, uint32_t timestamp, uint8_
                         recipient.id.pub_key, PUB_KEY_SIZE,
                         reinterpret_cast<const uint8_t*>(text), strlen(text));
     _last_plain_tx_meta_valid = true;
+#if APEX_EXTRAS
+    // APEX: remember (ack, packet hash) so the UI can show Sending/Sent/Repeated/Delivered.
+    apex::deliveryTable().onQueued(expected_ack, retry_key, est_timeout, _ms->getMillis());
+#endif
   }
   return result;
 }
@@ -2229,6 +2236,9 @@ void MyMesh::logTx(mesh::Packet* packet, int len) {
 
   uint8_t packet_key[MAX_HASH_SIZE];
   packet->calculatePacketHash(packet_key);
+#if APEX_EXTRAS
+  apex::deliveryTable().onTx(packet_key);   // APEX: Sending -> Sent (observe only)
+#endif
 
   for (int i = 0; i < COMPANION_RETRY_SLOTS; i++) {
     CompanionRetrySlot& slot = _companion_retries[i];
@@ -2303,6 +2313,9 @@ void MyMesh::companionRetryObserveRaw(const uint8_t raw[], int len) {
     const bool is_echo = direct
         ? CompanionRetryPolicy::isDirectEcho(slot.progress_marker, received_path_count)
         : CompanionRetryPolicy::isFloodEcho(slot.progress_marker, received_path_count);
+#if APEX_EXTRAS
+    if (is_echo) apex::deliveryTable().onEcho(retry_key);   // APEX: a repeater re-broadcast was heard
+#endif
     if (is_echo) companionRetryCancelSlot(i);
   }
 }
@@ -2411,6 +2424,12 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
   // the reading reflects a real direct-neighbour RF link, not the SNR of a repeater
   // relaying multi-hop traffic. The signal probe sends a zero-hop advert (it never
   // floods), so this is fed passively by directly-heard neighbours.
+#if APEX_EXTRAS
+  // APEX: hop count of the frame being processed right now (an ACK or PATH return
+  // is handled synchronously after this hook), for "Delivered, N hops".
+  _apex_rx_hops  = hops;
+  _apex_rx_flood = (rt == ROUTE_TYPE_FLOOD || rt == ROUTE_TYPE_TRANSPORT_FLOOD);
+#endif
   if (len > 0 && hops == 0) {
     _ui_sig_snr_q4 = snr_q4;
     _ui_sig_rssi   = (int8_t)rssi;
@@ -3293,6 +3312,17 @@ ContactInfo*  MyMesh::processAck(const uint8_t *data) {
       uint32_t trip_time = _ms->getMillis() - expected_ack_table[i].msg_sent;
       memcpy(&out_frame[5], &trip_time, 4);
       _serial->writeFrameToAll(out_frame, 9);
+#if APEX_EXTRAS
+      {   // APEX: Delivered + round trip + hops (flooded ACK: its path; direct: our route)
+        uint8_t hops = 0xFF;
+        const ContactInfo* ac = expected_ack_table[i].contact;
+        if (_apex_rx_flood) hops = _apex_rx_hops;
+        else if (ac && ac->out_path_len != OUT_PATH_UNKNOWN) hops = (uint8_t)(ac->out_path_len & 0x3F);
+        uint32_t a4 = 0;
+        memcpy(&a4, data, 4);
+        apex::deliveryTable().onAck(a4, trip_time, hops);
+      }
+#endif
 
 #ifdef DISPLAY_CLASS
       // Tell the touch UI so the outgoing bubble flips to DELIVERED.
