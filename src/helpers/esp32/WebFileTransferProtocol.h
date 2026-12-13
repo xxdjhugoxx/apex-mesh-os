@@ -1,4 +1,13 @@
 #pragma once
+#ifndef APEX_CRASH_ELF
+#if APEX_EXTRAS
+#define APEX_CRASH_ELF "apex-crash.elf"
+#define APEX_CRASH_TXT "apex-crash.elf.txt"
+#else
+#define APEX_CRASH_ELF "wadamesh-crash.elf"
+#define APEX_CRASH_TXT "wadamesh-crash.elf.txt"
+#endif
+#endif
 
 #include <stddef.h>
 #include <stdint.h>
@@ -102,8 +111,8 @@ inline bool pngSignatureValid(const uint8_t* data, size_t len) {
 
 inline bool firmwareExportName(const char* name) {
   if (!fileNameValid(name)) return false;
-  if (strcmp(name, "wadamesh-crash.elf") == 0 ||
-      strcmp(name, "wadamesh-crash.elf.txt") == 0) return true;
+  if (strcmp(name, APEX_CRASH_ELF) == 0 ||
+      strcmp(name, APEX_CRASH_TXT) == 0) return true;
   const size_t len = strlen(name);
   return len > 14 && strncmp(name, "meshcore-", 9) == 0 &&
          strcmp(name + len - 5, ".json") == 0;

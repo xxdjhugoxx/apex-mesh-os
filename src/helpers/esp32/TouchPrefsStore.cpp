@@ -680,7 +680,15 @@ bool touchPrefsSetEnabledLayouts(uint16_t mask) {
 }
 
 static const char* KEY_TILE_SRV = "tile_srv";
+#if APEX_EXTRAS
+#ifndef APEX_MAP_SERVER_DEFAULT
+#define APEX_MAP_SERVER_DEFAULT ""
+#endif
+// APEX: the on-demand tile fetcher asks the APEX map server on the home LAN (or nothing).
+static const char* DEFAULT_TILE_SERVER = APEX_MAP_SERVER_DEFAULT[0] ? "http://" APEX_MAP_SERVER_DEFAULT : "";
+#else
 static const char* DEFAULT_TILE_SERVER = "http://tiles.wadamesh.com";
+#endif
 
 int touchPrefsGetTileServer(char* out, int out_cap) {
   if (!out || out_cap <= 0) return 0;

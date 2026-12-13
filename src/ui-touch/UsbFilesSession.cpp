@@ -1,4 +1,5 @@
 #include "UsbFilesSession.h"
+#include "../ApexBrand.h"
 
 #if CAP_USB_FILES
 
@@ -357,7 +358,7 @@ bool UsbFilesSession::sendError(uint8_t req_type, uint16_t seq, uint8_t status, 
 void UsbFilesSession::sendBeacon(uint8_t type) {
   char json[288];
   Json j(json, sizeof json);
-  j.raw("{\"app\":\"wadamesh-usb-files\",\"v\":");
+  j.raw("{\"app\":\"" APEX_FILE_STEM "-usb-files\",\"v\":");
   j.num(kVersion);
   char desc[200] = {0};
   _host->describe(desc, sizeof desc);
@@ -558,7 +559,7 @@ void UsbFilesSession::doHello(uint16_t seq) {
   closeRead();
   closeList();
   Json j(body(), bodyCap());
-  j.raw("{\"app\":\"wadamesh-usb-files\",\"v\":");
+  j.raw("{\"app\":\"" APEX_FILE_STEM "-usb-files\",\"v\":");
   j.num(kVersion);
   char desc[200] = {0};
   _host->describe(desc, sizeof desc);

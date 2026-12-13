@@ -74,7 +74,17 @@ static void* wadaMp3Scratch() { return s_wada_mp3_scratch; }
   #include <esp_system.h>
   #include <esp_sleep.h>   // esp_deep_sleep_start / ext0 wakeup for the power-off menu
   #include <driver/rtc_io.h>   // rtc_gpio_pullup_en — hold the wake pin's level in deep sleep
+#include "../ApexBrand.h"   // product name strings (APEX Mesh OS or upstream)
+#if APEX_EXTRAS
+#define APEX_BLOCK_UPSTREAM(u) (strstr((u), "upstream.invalid") != nullptr)   // APEX: never call upstream services
+#else
+#define APEX_BLOCK_UPSTREAM(u) false
+#endif
+#if APEX_EXTRAS
+  #include "assets/apex_lockscreen_placeholder_jpg.h"   // APEX wallpaper (same symbols)
+#else
   #include "assets/lockscreen_placeholder_jpg.h"   // seeded to SPIFFS /lock/placeholder.jpg on first boot (PNG decode is broken on this board)
+#endif
   #include <esp_timer.h>
   #include <esp_chip_info.h>
   #include <nvs.h>            // nvs_get_stats() for the About-tab NVS usage line
@@ -6188,7 +6198,11 @@ static const char* webCodeText(char* buf, size_t n) {
 
 #if CAP_REMOTE_MODE
 #define WADAMESH_MARK_DEFINE        // the one copy of the pixels (main.cpp's boot screen uses it too)
+#if APEX_EXTRAS
+#include "../apex_mark_rgb.h"   // APEX: APEX mark (same names and size as the upstream mark)
+#else
 #include "../wadamesh_mark_rgb.h"   // anti-aliased mesh mark (RGB565), same artwork as the boot splash
+#endif
 // Physical-panel placeholder shown while remote mode renders the UI off-screen. Drawn
 // on the first loop pass (IP sentinel) then refreshed when the IP appears (Wi-Fi up).
 // Uses the DisplayDriver text API (same path as the boot splash), not LVGL.
@@ -9739,6 +9753,12 @@ enum {
   CAT_LANGUAGE,      // UI language picker
   CAT_MQTT,          // MQTT bridge — broker host/port/credentials
   CAT_APPPERMS,      // what each Lua app is allowed to do, and taking it back
+#if APEX_EXTRAS
+  CAT_APEX_STORAGE,  // APEX: SD card status
+  CAT_APEX_MAPS,     // APEX: offline maps (APEX map server, home Wi-Fi, region, auto-sync)
+  CAT_APEX_TEAM,     // APEX: team position sharing on a private channel
+  CAT_APEX_LICENSES, // APEX: open-source licenses (opened from Device)
+#endif
   CAT_COUNT
 };
 struct SettingsCatDef { const char* label; const char* icon; };
@@ -9781,6 +9801,12 @@ static const SettingsCatDef kSettingsCats[CAT_COUNT] = {
   { "Language",      UI_ICON_LANGUAGES },
   { "MQTT bridge",   UI_ICON_SHARE_2 },
   { "App permissions", UI_ICON_SHIELD_CHECK },
+#if APEX_EXTRAS
+  { "Storage",       UI_ICON_FOLDER },
+  { "Offline maps",  UI_ICON_MAP },
+  { "Team tracking", UI_ICON_USERS },
+  { "Open-source licenses", UI_ICON_FILE_TEXT },
+#endif
 };
 // Which slice of the (formerly monolithic) Device settings a builder emits. One
 // detail page per section; buildDeviceSettings(sec) emits only that section's
@@ -19757,10 +19783,10 @@ static void sysInfoTextRest(char* buf, size_t cap) {
     p += snprintf(buf + p, cap - p, "\n");
   }
   p += snprintf(buf + p, cap - p,
-                "Build\n  %s\n  %s\n  on meshcomod %s (MeshCore)\n  WADAMESH TOUCH\n",
+                "Build\n  %s\n  %s\n  on meshcomod %s (MeshCore)\n  " APEX_PRODUCT_UPPER "\n",
                 FIRMWARE_VERSION, FIRMWARE_BUILD_DATE, FIRMWARE_CORE_VERSION);
 #if APEX_EXTRAS
-  p += snprintf(buf + p, cap - p, "  APEX Mesh OS %s\n  (based on wadamesh %s)\n", APEX_VERSION, APEX_WADA_BASE);
+  p += snprintf(buf + p, cap - p, "  version %s\n", APEX_VERSION);
 #endif
 #if defined(WADAMESH_FORK_BUILD)
   // Defined in platformio.ini for this fork's builds; absent upstream.
@@ -29188,7 +29214,7 @@ static struct { fs::FS* fs; char path[200]; char name[64]; bool isdir; bool is_c
   s_fm_clip = {};
 
 static const char* k_term_banner =
-  "WADAMESH terminal - CLI + chat on this node.\n"
+  APEX_PRODUCT_UPPER " terminal - CLI + chat on this node.\n"
   "Type a command or tap the list icon for the picker.\n"
   "Chat: 'to <name>' joins a contact/channel, then just\n"
   "      type to send. 'exit' leaves. list / channels.\n"
@@ -33230,13 +33256,21 @@ static void openSignalInfoPopup() {
 // device to a third party). No JS / CSS / images by design. All network + parse work
 // runs on a core-0 worker task so LVGL never blocks; the UI loop polls s_reader_dirty.
 #if defined(ESP32) && defined(MULTI_TRANSPORT_COMPANION)
+#if APEX_EXTRAS
+static const char    kReaderDefaultUrl[] = "";   // APEX: no default site
+#else
 static const char    kReaderDefaultUrl[] = "wadamesh.com";
+#endif
 static const char    kReaderHomeUrl[] = "sd:/home.htm";
 // Online with no SD home page: what changed in each build, newest first (#622). The site
 // generates it from release-notes/ (scripts/build/gen-changelog.py) at every deploy. Plain
 // HTTP: the TLS handshake needs internal RAM the T-Deck Pro does not have to spare, so the
 // https page never opened there (#638). The site serves it over http without a redirect.
+#if APEX_EXTRAS
+static const char    kReaderChangelogUrl[] = "";   // APEX: no changelog fetch (see the guard where it is opened)
+#else
 static const char    kReaderChangelogUrl[] = "http://wadamesh.com/changelog.html";
+#endif
 static lv_obj_t*     s_reader_root   = nullptr;
 static lv_obj_t*     s_reader_url_ta = nullptr;
 static lv_obj_t*     s_reader_go     = nullptr;
@@ -33432,7 +33466,7 @@ static void readerFetchTaskFn(void*) {
     } else {
       HTTPClient httpc;
       httpc.setReuse(false); httpc.setConnectTimeout(9000); httpc.setTimeout(15000);
-      httpc.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS); httpc.setUserAgent("wadamesh-reader");
+      httpc.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS); httpc.setUserAgent(APEX_HTTP_UA);
       WiFiClientSecure scli; WiFiClient pcli; bool began;
       if (https) { scli.setInsecure(); began = httpc.begin(scli, url); }
       else       {                       began = httpc.begin(pcli, url); }
@@ -34041,7 +34075,7 @@ static bool trackStart() {
   if (!f) { sdNoteIoFailure(); if (g_lv.task) g_lv.task->showAlert(TR("Could not write to the SD card"), 2000); return false; }
   const char* name = strrchr(s_trk_path, '/') + 1;
   f.printf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-           "<gpx version=\"1.1\" creator=\"wadamesh\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n"
+           "<gpx version=\"1.1\" creator=\"" APEX_FILE_STEM "\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n"
            "<trk><name>%.*s</name><trkseg>\n%s", (int)(strlen(name) - 4), name, kTrkTail);
   f.close();
   s_trk_on = true;
@@ -39712,10 +39746,10 @@ static int verchkFetchLatest(WiFiClient& client, HTTPClient& http) {
   http.setReuse(false);
   http.setConnectTimeout(8000);
   http.setTimeout(12000);
-  http.setUserAgent("wadamesh-touch");
+  http.setUserAgent(APEX_HTTP_UA);
   char listurl[72];
-  snprintf(listurl, sizeof listurl, "http://firmware.wadamesh.com/releases/%s", updChannelArchive());
-  if (!http.begin(client, listurl)) {
+  snprintf(listurl, sizeof listurl, APEX_UPSTREAM_FW "/releases/%s", updChannelArchive());
+  if (APEX_BLOCK_UPSTREAM(listurl) || !http.begin(client, listurl)) {
     return -1;
   }
   const int code = http.GET();
@@ -39819,8 +39853,8 @@ int luaStoreHttpReq(WiFiClient& client, HTTPClient& http, const char* url,
   http.setReuse(false);
   http.setConnectTimeout(8000);
   http.setTimeout(12000);
-  http.setUserAgent("wadamesh-touch");
-  if (!http.begin(client, url)) return -1;
+  http.setUserAgent(APEX_HTTP_UA);
+  if (APEX_BLOCK_UPSTREAM(url) || !http.begin(client, url)) return -1;
   int code;
   if (body) {
     http.addHeader("Content-Type", (ctype && *ctype) ? ctype : "application/octet-stream");
@@ -39919,8 +39953,8 @@ int luaStoreHttpRequest(WiFiClient& client, HTTPClient& http, const char* method
   http.setConnectTimeout(8000);
   http.setTimeout(12000);
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);   // an app sees a 3xx and decides
-  http.setUserAgent("wadamesh-touch");
-  if (!http.begin(client, url)) return -1;
+  http.setUserAgent(APEX_HTTP_UA);
+  if (APEX_BLOCK_UPSTREAM(url) || !http.begin(client, url)) return -1;
   http.addHeader("Accept-Encoding", "identity");
   // hdrs: "Name: value\n" lines, validated by netRequest (no CR/LF inside).
   for (const char* p = hdrs; p && *p;) {
@@ -40050,7 +40084,7 @@ static __attribute__((noinline)) void luaStoreFetchCatalogWorker(WiFiClient& cli
     s_luacat_buf = (char*)heap_caps_malloc(kLuaCatBufMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!s_luacat_buf) { return; }
   s_luacat_buf[0] = 0;
-  luaStoreHttpGet(client, http, "http://firmware.wadamesh.com/apps/apps.json",
+  luaStoreHttpGet(client, http, APEX_UPSTREAM_FW "/apps/apps.json",
                   s_luacat_buf, kLuaCatBufMax);
 }
 
@@ -40077,8 +40111,8 @@ static bool luaStoreHttpToFile(WiFiClient& client, HTTPClient& http, const char*
   http.setReuse(false);
   http.setConnectTimeout(8000);
   http.setTimeout(12000);
-  http.setUserAgent("wadamesh-touch");
-  if (!http.begin(client, url)) return false;
+  http.setUserAgent(APEX_HTTP_UA);
+  if (APEX_BLOCK_UPSTREAM(url) || !http.begin(client, url)) return false;
   const int code = http.GET();
   const int want = (code >= 200 && code <= 299) ? http.getSize() : -1;
   if (want <= 0 || (size_t)want > max_bytes) { http.end(); return false; }
@@ -40162,7 +40196,7 @@ static bool luaStoreFetchAppFiles(WiFiClient& client, HTTPClient& http, fs::FS* 
       char name[33], url[160], path[160];
       memcpy(name, p, len);
       name[len] = 0;
-      snprintf(url, sizeof url, "http://firmware.wadamesh.com/apps/%s/%s/%s", id, ver, name);
+      snprintf(url, sizeof url, APEX_UPSTREAM_FW "/apps/%s/%s/%s", id, ver, name);
       snprintf(path, sizeof path, "%s/%s", dir, name);
       if (!luaStoreHttpToFile(client, http, url, fs, path, kAppFileMaxBytes)) return false;
       ++n;
@@ -40195,7 +40229,7 @@ static bool luaStoreDownloadWorker(WiFiClient& client, HTTPClient& http,
     char* buf = (char*)heap_caps_malloc(kCap[e], MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) return false;
     char url[128];
-    snprintf(url, sizeof url, "http://firmware.wadamesh.com/apps/%s/%s/%s.%s", id, ver, id, kExt[e]);
+    snprintf(url, sizeof url, APEX_UPSTREAM_FW "/apps/%s/%s/%s.%s", id, ver, id, kExt[e]);
     int n = luaStoreHttpGet(client, http, url, buf, kCap[e]);
     if (n <= 0) { heap_caps_free(buf); return false; }
     char rel[40], path[64], tmp[72];
@@ -40249,7 +40283,7 @@ static void luaStoreFetchLangCatalogWorker(WiFiClient& client, HTTPClient& http)
     s_langcat_buf = (char*)heap_caps_malloc(kCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!s_langcat_buf) return;
   s_langcat_buf[0] = 0;
-  luaStoreHttpGet(client, http, "http://firmware.wadamesh.com/apps/langs.json",
+  luaStoreHttpGet(client, http, APEX_UPSTREAM_FW "/apps/langs.json",
                   s_langcat_buf, kCap);
 }
 
@@ -40306,8 +40340,8 @@ static int langStreamToFile(WiFiClient& client, HTTPClient& http, const char* ur
   http.setReuse(false);
   http.setConnectTimeout(8000);
   http.setTimeout(12000);
-  http.setUserAgent("wadamesh-touch");
-  if (!http.begin(client, url)) { heap_caps_free(chunk); return -1; }
+  http.setUserAgent(APEX_HTTP_UA);
+  if (APEX_BLOCK_UPSTREAM(url) || !http.begin(client, url)) { heap_caps_free(chunk); return -1; }
   const int code = http.GET();
   if (code < 200 || code > 299) { http.end(); heap_caps_free(chunk); return -1; }
   const int want = http.getSize();          // -1 when the server sent no length
@@ -40356,9 +40390,9 @@ static __attribute__((noinline)) bool luaStoreLangDownloadWorker(WiFiClient& cli
   fs->mkdir(dir);
   char url[112];
   if (ver && ver[0])
-    snprintf(url, sizeof url, "http://firmware.wadamesh.com/apps/lang/%s/%s.lang", ver, code);
+    snprintf(url, sizeof url, APEX_UPSTREAM_FW "/apps/lang/%s/%s.lang", ver, code);
   else
-    snprintf(url, sizeof url, "http://firmware.wadamesh.com/apps/lang/%s.lang", code);
+    snprintf(url, sizeof url, APEX_UPSTREAM_FW "/apps/lang/%s.lang", code);
   // Written to a TEMP file and renamed over the real one only once every byte is there:
   // a truncated direct write used to leave a file whose '# ver:' header (at the TOP)
   // already claimed the new version while the rows at the END were missing.
@@ -40766,7 +40800,7 @@ static void reportBuildPing() {
 static bool reportPostWorker(WiFiClient& client, HTTPClient& http,
                              const char* path, const char* body) {
   char url[64];
-  snprintf(url, sizeof url, "http://firmware.wadamesh.com/report/%s", path);
+  snprintf(url, sizeof url, APEX_UPSTREAM_FW "/report/%s", path);
   char reply[96];
   return luaStoreHttpReq(client, http, url, reply, sizeof reply,
                          reinterpret_cast<const uint8_t*>(body), strlen(body),
@@ -40786,7 +40820,7 @@ static bool reportPostWorker(WiFiClient& client, HTTPClient& http,
 // would flash V4 firmware onto Wio hardware. The T-Deck Pro would have followed it the moment it
 // was published. Every board is now listed explicitly and anything else refuses to compile, so
 // forgetting this table is a build break instead of a field brick.
-static const char* const OTA_BIN_NAME = "wadamesh-" WADA_BOARD_ID;
+static const char* const OTA_BIN_NAME = APEX_FILE_STEM "-" WADA_BOARD_ID;
 // Download the latest published app-only bin over plain HTTP and flash it into the spare A/B slot
 // via the Arduino Update writer. Runs on the tile-fetcher worker (off the UI thread); reports
 // progress through s_ota_state / s_ota_pct / s_ota_msg for the UI poll timer. We fetch the
@@ -40795,14 +40829,14 @@ static const char* const OTA_BIN_NAME = "wadamesh-" WADA_BOARD_ID;
 static void otaWorkerRun(WiFiClient& client, HTTPClient& http) {
   s_ota_pct = 0;
   char url[176];
-  snprintf(url, sizeof url, "http://firmware.wadamesh.com/releases/%s/beta_%d/%s.bin",
+  snprintf(url, sizeof url, APEX_UPSTREAM_FW "/releases/%s/beta_%d/%s.bin",
            updChannelArchive(), s_ota_target_n, OTA_BIN_NAME);
   http.setReuse(false);
   http.setConnectTimeout(8000);
   http.setTimeout(20000);
-  http.setUserAgent("wadamesh-touch");
+  http.setUserAgent(APEX_HTTP_UA);
   Serial.printf("[OTA] GET %s\n", url);
-  if (!http.begin(client, url)) { snprintf(s_ota_msg, sizeof s_ota_msg, "connect failed"); s_ota_state = 3; return; }
+  if (APEX_BLOCK_UPSTREAM(url) || !http.begin(client, url)) { snprintf(s_ota_msg, sizeof s_ota_msg, "connect failed"); s_ota_state = 3; return; }
   const int code = http.GET();
   if (code != 200) {
     // Negative = HTTPClient's own error (-1 refused, -2 headers not sent, ...), named in the log.
@@ -40869,16 +40903,16 @@ static __attribute__((noinline)) void sdFwWorkerRun(WiFiClient& client, HTTPClie
     snprintf(s_sdfw_msg, sizeof s_sdfw_msg, "can't create /BINS"); s_sdfw_state = 3; return;
   }
   char path[56];
-  snprintf(path, sizeof path, "/BINS/wadamesh-beta_%d-%s.bin",
+  snprintf(path, sizeof path, "/BINS/" APEX_FILE_STEM "-beta_%d-%s.bin",
            s_sdfw_target_n, touchPrefsGetBetaUpdates() ? "beta" : "stable");
   char url[176];
-  snprintf(url, sizeof url, "http://firmware.wadamesh.com/releases/%s/beta_%d/%s.bin",
+  snprintf(url, sizeof url, APEX_UPSTREAM_FW "/releases/%s/beta_%d/%s.bin",
            updChannelArchive(), s_sdfw_target_n, OTA_BIN_NAME);
   http.setReuse(false);
   http.setConnectTimeout(8000);
   http.setTimeout(20000);
-  http.setUserAgent("wadamesh-touch");
-  if (!http.begin(client, url)) { snprintf(s_sdfw_msg, sizeof s_sdfw_msg, "connect failed"); s_sdfw_state = 3; return; }
+  http.setUserAgent(APEX_HTTP_UA);
+  if (APEX_BLOCK_UPSTREAM(url) || !http.begin(client, url)) { snprintf(s_sdfw_msg, sizeof s_sdfw_msg, "connect failed"); s_sdfw_state = 3; return; }
   const int code = http.GET();
   if (code != 200) { snprintf(s_sdfw_msg, sizeof s_sdfw_msg, "HTTP %d", code); http.end(); s_sdfw_state = 3; return; }
   const int len = http.getSize();
@@ -41407,7 +41441,11 @@ static void tileFetchTaskFn(void* arg) {
     http.setConnectTimeout(3000);
     http.setTimeout(2000);
     // OSM policy: identifying User-Agent required; vague UAs get blocked.
+    #if APEX_EXTRAS
+    http.addHeader("User-Agent", APEX_HTTP_UA);
+#else
     http.addHeader("User-Agent", "wadamesh-touch/0.4 (https://github.com/ALLFATHER-BV/wadamesh)");
+#endif
     WIRE_DBG("[TILE] GET %s\n", url);
     s_tile_fetch_step = 'g';
     int code = http.GET();
@@ -43008,11 +43046,15 @@ static void renderMapTiles() {
 #endif
   } else {
     // No Wi-Fi and no saved tiles here — be explicit about the fix.
+#if APEX_EXTRAS
+    lv_label_set_text(s_map_status_lbl, apexMapNoTilesText());   // APEX: sync from the APEX map server
+#else
     lv_label_set_text(s_map_status_lbl,
         TR("No saved map tiles here.\n\n"
         "Connect to Wi-Fi (Settings \xe2\x86\x92 Wi-Fi)\n"
         "to download this area.\n"
         "Saved tiles stay available offline."));
+#endif
   }
 #else
   lv_label_set_text(s_map_status_lbl, TR("No tiles (non-ESP32)"));
@@ -43486,6 +43528,9 @@ static void discoverJumpToMapHere() {
 }
 
 static void freeMapMarkers() {
+#if APEX_EXTRAS
+  apexTeamFreeMarkers();
+#endif
   if (s_map_location_marker) {
     lv_obj_del(s_map_location_marker);
     s_map_location_marker = nullptr;
@@ -43812,6 +43857,9 @@ static void renderMapMarkers() {
 
   double cwx, cwy;
   latLonToWorldPx(s_map_center_lat, s_map_center_lon, s_map_zoom, &cwx, &cwy);
+#if APEX_EXTRAS
+  apexTeamDrawMarkers(parent, cwx, cwy);   // APEX: team members (diamonds) + OSM attribution
+#endif
 #if CAP_MAP_PULSES
   s_map_pulse_cwx = cwx;
   s_map_pulse_cwy = cwy;
@@ -44834,6 +44882,15 @@ static void mapOptInfoCb(lv_event_t* e) {
   // trailing 256 as part of the hex escape (all hex digits) and emit one garbage byte.
   // Kept as ONE translatable block: it is continuous prose, and splitting it per
   // paragraph would hand translators fragments that only make sense together.
+#if APEX_EXTRAS
+  const char* body = TR(
+    "How tiles work:\n"
+    "APEX Mesh OS reads map tiles from the microSD card (/MAPS/osm). The tiles are "
+    "rendered from OpenStreetMap data on your own computer (the APEX map server, "
+    "OpenMapTiles schema, style \xC2\xA9 OpenMapTiles / MapTiler, CC-BY 4.0) and copied "
+    "to the card by the auto-sync in Settings \xE2\x86\x92 Offline maps, or from a PC. "
+    "Nothing is downloaded from openstreetmap.org.");
+#else
   const char* body = TR(
     "How tiles work:\n"
     "The map is built from 256\xC3\x97" "256 \"slippy\" tiles. Only the tiles for the "
@@ -44845,6 +44902,7 @@ static void mapOptInfoCb(lv_event_t* e) {
     "each tile to its own flash, so a tile is only downloaded once.\n\n"
     "Use Options \xE2\x86\x92 Reload tiles to re-download the tiles currently in "
     "view if one looks corrupted.");
+#endif
   // Sized for the longest translation, not for English: Hungarian runs ~1.5x and
   // the Cyrillic/Greek files are two bytes per letter in UTF-8.
   static const size_t CREDITS_SZ = 2048;
@@ -47567,7 +47625,7 @@ static bool crashDumpExport(char* out_path, size_t out_cap) {
 
   bool used_sd = false;
   fs::FS* dst = nullptr;
-  const char* path = "/wadamesh-crash.elf";
+  const char* path = "/" APEX_FILE_STEM "-crash.elf";
 #if CAP_SD || defined(TLORA_PAGER)
   if (fmSdTryMount()) { dst = &SD; used_sd = true; }
 #elif defined(HAS_TANMATSU) || defined(HAS_TDISPLAY_P4) || defined(HAS_CROWPANEL_P4_101)
@@ -47602,7 +47660,7 @@ static bool crashDumpExport(char* out_path, size_t out_cap) {
     char tpath[96]; snprintf(tpath, sizeof tpath, "%s.txt", path);
     File tf = dst->open(tpath, "w");
     if (tf) {
-      tf.printf("wadamesh crash report\n");
+      tf.printf(APEX_PRODUCT_NAME " crash report\n");
 #ifdef FIRMWARE_RELEASE_TAG
       tf.printf("firmware: %s\n", FIRMWARE_RELEASE_TAG);
 #endif
@@ -47639,7 +47697,11 @@ static void crashReportConfirmCb() {
     char msg[200];
     snprintf(msg, sizeof msg,
              "Crash report saved:\n%s\n\nShare this file with the developers\n"
+             #if APEX_EXTRAS
+             "(open an issue on the APEX Mesh OS GitHub)\nso the bug can be fixed. Thank you!", path);
+#else
              "(open a GitHub issue at ALLFATHER-BV/wadamesh)\nso the bug can be fixed. Thank you!", path);
+#endif
     if (g_lv.task) g_lv.task->showAlert(msg, 6000);
   } else if (g_lv.task) {
     g_lv.task->showAlert(TR("Could not save the crash report"), 2500);
@@ -47917,6 +47979,9 @@ static void reportOpenCb(lv_event_t* e) {
 static void reportBugQrCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   char url[240];
+#if APEX_EXTRAS
+  (void)url; return;   // APEX: no upstream bug form (release builds only upstream; never reached here)
+#endif
   snprintf(url, sizeof url,
            "https://github.com/ALLFATHER-BV/wadamesh/issues/new?template=bug.yml"
            "&board=%s&version=%s&diag=heap%%20%uk%%20store%%20%s",
@@ -47958,6 +48023,9 @@ static void buildAboutSettings() {
                  touchPrefsGetKbForceLegacy(), kbForceLegacyToggleCb);
 #endif
   }
+#if APEX_EXTRAS
+  apexAboutRows();   // APEX: version + Open-source licenses
+#endif
   // The firmware: what this is, whether there is a newer one, and getting it.
   {
     lv_obj_t* c = setCard("Firmware");
@@ -48085,6 +48153,12 @@ static void settingsCatBuild(int cat) {
 #endif
       break;
     case CAT_DEVICE:       buildAboutSettings(); break;
+#if APEX_EXTRAS
+    case CAT_APEX_STORAGE: apexBuildStorageSettings(); break;
+    case CAT_APEX_MAPS:    apexBuildMapsSettings(); break;
+    case CAT_APEX_TEAM:    apexBuildTeamSettings(); break;
+    case CAT_APEX_LICENSES: apexBuildLicensesSettings(); break;
+#endif
   }
   s_settings_inline_parent = nullptr;
 }
@@ -48346,6 +48420,9 @@ static const SettingsGroupDef kSettingsGroups[] = {
   { "Display & lock", { CAT_DISPLAY, CAT_THEME, CAT_LOCK, CAT_SOUND, CAT_KEYBOARD, CAT_LANGUAGE,
                      CAT_CLOCK, CAT_BATTERY, CAT_SENSORS }, 9 },
   { "System",      { CAT_GENERAL, CAT_BACKUPS, CAT_APPPERMS }, 3 },
+#if APEX_EXTRAS
+  { "APEX",        { CAT_APEX_STORAGE, CAT_APEX_MAPS, CAT_APEX_TEAM }, 3 },
+#endif
 };
 static lv_obj_t* s_settings_cat_val[CAT_COUNT] = { nullptr };   // the state beside a row's name
 static lv_obj_t* s_settings_cat_lbl[CAT_COUNT] = { nullptr };   // the row's name, which gives way to it
@@ -64947,7 +65024,7 @@ static void luaStoreRebuildList() {
     } else {
       lv_label_set_text(h, s_lua_cat_n < 0
           ? TR("Turn Wi-Fi on, then tap refresh. Apps already installed still work.")
-          : TR("Fetching the app list from firmware.wadamesh.com"));
+          : TR("Fetching the app list..."));
     }
     lv_obj_set_style_text_font(h, &g_font_12, LV_PART_MAIN);
     lv_obj_set_style_text_color(h, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
@@ -65178,6 +65255,10 @@ static void luaStoreRebuildList() {
 }
 
 static void openLuaStorePage() {
+#if APEX_EXTRAS
+  if (g_lv.task) g_lv.task->showAlert("Not available in " APEX_PRODUCT_NAME, 1800);   // upstream online service
+  return;
+#endif
   luaStoreTablesReady();
   closeLuaStorePage();
   const lv_coord_t sw = lv_disp_get_hor_res(nullptr), sh = lv_disp_get_ver_res(nullptr);
@@ -65563,7 +65644,7 @@ class UiUsbFilesHost : public UsbFilesHost {
 #elif defined(HAS_TWATCH_S3)
     static const char* kBoard = "LilyGo T-Watch S3";
 #else
-    static const char* kBoard = "wadamesh";
+    static const char* kBoard = APEX_FILE_STEM;
 #endif
     const char* fw = FIRMWARE_RELEASE_TAG[0] ? FIRMWARE_RELEASE_TAG : "dev";
     size_t pos = 0;
@@ -65653,6 +65734,10 @@ static void closeUsbFilesPage() {
 }
 
 static void openUsbFilesPage() {
+#if APEX_EXTRAS
+  if (g_lv.task) g_lv.task->showAlert("Not available in " APEX_PRODUCT_NAME, 1800);   // upstream online service
+  return;
+#endif
   closeUsbFilesPage();
   void* mem = heap_caps_malloc(sizeof(UsbFilesSession), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!mem) mem = heap_caps_malloc(sizeof(UsbFilesSession), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -65697,7 +65782,7 @@ static void openUsbFilesPage() {
   text(TR("1. Connect this device to the computer with a USB cable.\n"
           "2. Open this address in Chrome or Edge:"),
        &g_font_12, COLOR_SUB);
-  text("files.wadamesh.com", &g_font_16, COLOR_ACCENT);
+  text(APEX_UPSTREAM_FILES, &g_font_16, COLOR_ACCENT);
   text(TR("3. Click Connect and choose this device."), &g_font_12, COLOR_SUB);
 
   s_usbfiles_status = text("", &g_font_14, COLOR_TEXT);
@@ -65771,12 +65856,12 @@ static const AppTileDef k_app_tiles[] = {
 #if WADA_WEB_FILE_TRANSFER
   { UI_ICON_SHARE_2,            "Transfer",  APPACT_FILE_TRANSFER, HUE_SYS }, // authenticated browser upload
 #endif
-#if CAP_USB_FILES
+#if CAP_USB_FILES && !APEX_EXTRAS
   { UI_ICON_USB,                "USB Files", APPACT_USB_FILES, HUE_SYS },     // files.wadamesh.com over the cable
 #endif
 #if !CAP_LUA_APPS
   { UI_ICON_GAMEPAD_2,          "Snake",     APPACT_SNAKE,     HUE_MSG },     // native snake (Lua boards install it from the Store)
-#else
+#elif !APEX_EXTRAS
   { UI_ICON_STORE,              "Store",     APPACT_STORE,     HUE_MSG },     // Lua app store
 #endif
   { UI_ICON_HOUSE,              "Home",      APPACT_CMDCENTER, HUE_SYS },     // back to the Home widgets
@@ -66719,7 +66804,7 @@ static const char* luaAppIconGlyph(const char* name) {
 // bar has no room for it beside the clock (#767). Returns the band's height.
 static const char* proNodeName() {
   const char* nm = g_lv.task ? g_lv.task->getNodeNameCstr() : nullptr;
-  return (nm && nm[0]) ? nm : "WADAMESH";
+  return (nm && nm[0]) ? nm : APEX_PRODUCT_UPPER;
 }
 static int proNameBandH() { return SC(4) + lv_font_get_line_height(&g_font_semi_14) + SC(4); }
 static lv_obj_t* proNameBand(lv_obj_t* parent, int w) {
@@ -66776,6 +66861,7 @@ static void drawerStepCb(lv_event_t* e) {
 
 #if APEX_EXTRAS
 #include "apex/ApexUi.inc"   // APEX Mesh OS UI (MIT)
+#include "apex/ApexV03.inc"  // APEX Mesh OS 0.3: storage, offline maps, team tracking, licenses (MIT)
 static void openAppDrawer() {
   if (apexHomeEnabled() && !s_apex_wada_drawer) apexRenderHome();   // APEX tiles take the drawer's place
   else renderAppDrawer(true);
@@ -67658,7 +67744,7 @@ static void buildGlobalStatusBar() {
   // Left zone — dynamic per-tab. Default to "MESHCOMOD"; updateGlobal-
   // StatusBar() swaps to the envelope+count on non-home tabs.
   g_statusbar.left_label = lv_label_create(g_statusbar.root);
-  lv_label_set_text(g_statusbar.left_label, TR("WADAMESH"));
+  lv_label_set_text(g_statusbar.left_label, TR(APEX_PRODUCT_UPPER));
   lv_obj_set_style_text_color(g_statusbar.left_label, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
   lv_obj_set_style_text_font(g_statusbar.left_label, sbFixed(&g_font_semi_14), LV_PART_MAIN);
   lv_obj_align(g_statusbar.left_label, LV_ALIGN_LEFT_MID, 6, 0);
@@ -69071,7 +69157,7 @@ static void updateGlobalStatusBar() {
       // it, so it never runs into the clock or the status icons. Reconfigured only
       // when the name changes (re-setting the scroll every tick would restart it).
       const char* nm = g_lv.task->getNodeNameCstr();
-      if (!nm || !nm[0]) nm = "WADAMESH";
+      if (!nm || !nm[0]) nm = APEX_PRODUCT_UPPER;
 #if CAP_CITY_LOCATOR
       if (s_city_on_home && s_city_now[0]) nm = s_city_now;   // inside city limits: the city instead of the node name
 #endif
@@ -74125,7 +74211,7 @@ static void refreshStatusLabels() {
           s_reader_url[0] = 0;
           if (s_reader_text) s_reader_text[0] = 0;
           s_reader_nlinks = 0;
-          if (WiFi.status() == WL_CONNECTED) {
+          if (kReaderChangelogUrl[0] && WiFi.status() == WL_CONNECTED) {
             readerStart(kReaderChangelogUrl);   // online: the changelog (#622)
           } else {                              // offline: the normal URL-entry UX
             if (s_reader_url_ta) lv_textarea_set_text(s_reader_url_ta, kReaderDefaultUrl);
@@ -74231,15 +74317,28 @@ static UnderHidden s_splash_under;               // the UI, hidden while the spl
 
 // Brand colours, not the theme's: the splash continues the pre-LVGL screen,
 // which looks the same whatever theme or accent the user picked.
+#if APEX_EXTRAS
+static constexpr uint32_t kSplashTeal = 0x1597B0;   // APEX cyan, dim
+static constexpr uint32_t kSplashGlow = 0x22D3EE;   // APEX cyan
+#else
 static constexpr uint32_t kSplashTeal = 0x15B6A6;
 static constexpr uint32_t kSplashGlow = 0x19D6C2;
+#endif
 
 // The mark's artwork (140 x 84; the pre-LVGL bitmap adds a 7 px margin): two
 // zigzags and seven nodes, left to right, with the step each node lights up in.
+#if APEX_EXTRAS
+// APEX: the "A" mesh mark (same 140 x 84 box): the A's outline, and its lower legs + crossbar.
+static const lv_point_t s_wmark_top[5]  = {{18,84},{44,42},{70,0},{96,42},{122,84}};
+static const lv_point_t s_wmark_bot[5]  = {{18,84},{44,42},{70,42},{96,42},{122,84}};
+static const lv_point_t s_wmark_dots[7] = {{18,84},{44,42},{70,0},{70,42},{96,42},{122,84},{70,0}};
+static const uint8_t    s_wmark_step[7] = {0, 1, 2, 2, 3, 4, 2};
+#else
 static const lv_point_t s_wmark_top[5]  = {{0,42},{35,0},{70,42},{105,0},{140,42}};
 static const lv_point_t s_wmark_bot[5]  = {{0,42},{35,84},{70,42},{105,84},{140,42}};
 static const lv_point_t s_wmark_dots[7] = {{0,42},{35,0},{35,84},{70,42},{105,0},{105,84},{140,42}};
 static const uint8_t    s_wmark_step[7] = {0, 1, 1, 2, 3, 3, 4};
+#endif
 
 static void splashRemove() {
   if (s_splash_timer) { lv_timer_del(s_splash_timer); s_splash_timer = nullptr; }
@@ -74494,7 +74593,7 @@ static void buildBootSplash() {
   lv_obj_t* sub = s_splash_sub = lv_label_create(s_splash_root);
   char subu[32];
 #if APEX_EXTRAS
-  uiUpperUtf8(subu, sizeof subu, "based on wadamesh " APEX_WADA_BASE);
+  uiUpperUtf8(subu, sizeof subu, "version " APEX_VERSION);
 #else
   uiUpperUtf8(subu, sizeof subu, TR("TOUCH BETA"));
 #endif
@@ -74811,7 +74910,7 @@ static void setupShowStep(int step) {
   const lv_coord_t btn_y = sh - kSetupBtnH - 10;
 
   if (step == 0) {
-    const int header_bottom = setupHeader(TR("Welcome to WADAMESH"), nullptr, nullptr);
+    const int header_bottom = setupHeader(TR("Welcome to " APEX_PRODUCT_UPPER), nullptr, nullptr);
     lv_obj_t* m = lv_label_create(s_setup_root);
     lv_label_set_text(m,
         TR("Let's set up your device.\n\n"
@@ -76500,7 +76599,7 @@ static bool themeBackOffersApply() {
   if (!on_page) return false;
   s_theme_back_asked = true;
 #if defined(WADA_ZERO)
-  showConfirm(TR("Apply the new look? WADAMESH restarts to apply it."), TR("Apply and restart"),
+  showConfirm(TR("Apply the new look? " APEX_PRODUCT_UPPER " restarts to apply it."), TR("Apply and restart"),
 #else
   showConfirm(TR("Apply the new look? The Pager restarts to apply it."), TR("Apply and restart"),
 #endif

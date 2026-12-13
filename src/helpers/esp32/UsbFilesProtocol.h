@@ -1,4 +1,13 @@
 #pragma once
+#ifndef APEX_CRASH_ELF
+#if APEX_EXTRAS
+#define APEX_CRASH_ELF "apex-crash.elf"
+#define APEX_CRASH_TXT "apex-crash.elf.txt"
+#else
+#define APEX_CRASH_ELF "wadamesh-crash.elf"
+#define APEX_CRASH_TXT "wadamesh-crash.elf.txt"
+#endif
+#endif
 // =============================================================================
 // USB Files: the wire protocol between files.wadamesh.com (Web Serial) and the
 // firmware's USB Files app. Pure C++ with no Arduino dependency, so the host
@@ -315,7 +324,7 @@ inline bool topLevelFile(const char* rel) {
 
 inline bool nameIsBackupOrCrash(const char* name) {
   if (!name) return false;
-  if (strcmp(name, "wadamesh-crash.elf") == 0 || strcmp(name, "wadamesh-crash.elf.txt") == 0)
+  if (strcmp(name, APEX_CRASH_ELF) == 0 || strcmp(name, APEX_CRASH_TXT) == 0)
     return true;
   const size_t n = strlen(name);
   return n > 14 && strncmp(name, "meshcore-", 9) == 0 && strcmp(name + n - 5, ".json") == 0;

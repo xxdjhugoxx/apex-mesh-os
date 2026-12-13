@@ -1,5 +1,6 @@
 #if APEX_EXTRAS
 #include "ui-touch/ApexDelivery.h"   // APEX Mesh OS: read-only delivery status (MIT)
+#include "ui-touch/ApexTeam.h"       // APEX Mesh OS: team positions read from channel texts (MIT)
 #endif
 #include "MyMesh.h"
 #include <esp_heap_caps.h>
@@ -934,6 +935,11 @@ bool MyMesh::handleMeshcomodCommand(const char* text, int text_len) {
   }
 
   if (strncasecmp(p, "ota", 3) == 0 && (p[3] == '\0' || p[3] == ' ' || p[3] == '\t')) {
+#if APEX_EXTRAS
+    // APEX: no over-the-air updates or update URLs (upstream hosts); update over USB.
+    pushMeshcomodReply("ota: disabled in APEX Mesh OS (update over USB, see FLASHING.md)");
+    return true;
+#endif
     p += 3;
     while (*p == ' ' || *p == '\t') p++;
     if (strncasecmp(p, "start", 5) == 0 && (p[5] == '\0' || p[5] == ' ' || p[5] == '\t')) {
@@ -3647,7 +3653,13 @@ void MyMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packe
    * to decide whether the message lands in a channel thread or a DM thread.
    * Used to only fire when the serial client was disconnected, which meant
    * channel messages got appended as DMs whenever TCP/BLE was up. */
+#if APEX_EXTRAS
+  // APEX: a team position on the team channel feeds the team table and is not a chat bubble.
+  const bool apex_team = apex::teamTable().onChannelText(resolved_idx, text, millis());
+  const bool ui_shows = _ui && !apex_team && !_ui->hidesIncomingText(text, true);
+#else
   const bool ui_shows = _ui && !_ui->hidesIncomingText(text, true);
+#endif
   if (ui_shows) _ui->notify(UIEventType::channelMessage);
   if (ui_shows) {
     const int8_t snr_q4 = (int8_t)(pkt->getSNR() * 4);

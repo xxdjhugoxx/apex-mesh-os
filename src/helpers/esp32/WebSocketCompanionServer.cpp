@@ -6,7 +6,13 @@
 #include <lwip/sockets.h>
 #include <esp_heap_caps.h>
 #include "WebMirror.h"
+#if APEX_EXTRAS
+#define APEX_CONSOLE_HDR "X-Apex-Console"
+#include "WebConsoleAssetsApex.h"   // APEX: console pages with the APEX name
+#else
+#define APEX_CONSOLE_HDR "X-Wada-Console"
 #include "WebConsoleAssets.h"
+#endif
 #include "../../ui-touch/device_caps.h"   // CAP_WEB_CONSOLE_SETTINGS: the Settings and Dashboard tabs
 #if WADA_WEB_FILE_TRANSFER
 #include "WebFileTransfer.h"
@@ -945,7 +951,7 @@ bool WebSocketCompanionServer::servePage(int idx) {
     uint8_t key[16];
     size_t xl = 0;
     if (!term) status = 404;
-    else if (crossOrigin(c->handshake_buf) || !httpHeader(c->handshake_buf, "X-Wada-Console", &xl))
+    else if (crossOrigin(c->handshake_buf) || !httpHeader(c->handshake_buf, APEX_CONSOLE_HDR, &xl))
       status = 403;
     else if (!consoleKey(id, strlen(id), key)) status = 403;
     else if (code[0]) {

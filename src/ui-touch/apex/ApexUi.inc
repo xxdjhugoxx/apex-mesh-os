@@ -944,7 +944,7 @@ static void apexHomeStyleCb(lv_event_t* e) {
   appGridChoicePick(s_apex_style_row, apexHomeEnabled() ? 0 : 1);
 }
 static void apexLauncherRows(lv_obj_t* card, lv_coord_t inner_w) {
-  s_apex_style_row = appGridChoiceRow(card, inner_w, "Home style", "APEX tiles", "wadamesh",
+  s_apex_style_row = appGridChoiceRow(card, inner_w, "Home style", "APEX tiles", "Classic",
                                       apexHomeEnabled() ? 0 : 1, apexHomeStyleCb);
   appGridChoicePick(s_apex_style_row, apexHomeEnabled() ? 0 : 1);
 }
@@ -971,12 +971,13 @@ static void apexTickCb(lv_timer_t*) {
     setHomeDrawer(true);   // the wizard was up when Home first opened its launcher
   if (s_apex_wada_drawer && getActiveTab() != HOME_TAB_INDEX) s_apex_wada_drawer = false;
   static uint8_t s_div = 0;
-  if (++s_div >= 4) { s_div = 0; apexHomeRefresh(false); }   // ~1 s
+  if (++s_div >= 4) { s_div = 0; apexHomeRefresh(false); apexV03Tick(); }   // ~1 s
 }
 
 // Called early in UITask::begin (before lv_init): prefs only, no LVGL calls.
 static void apexInit() {
   apexPrefsLoad();
+  apexV03Init();
   if (apexHomeEnabled()) s_home_is_drawer = true;   // RAM only: wadamesh's own pref is untouched
 }
 // Called once the UI is built (LVGL running).

@@ -23,7 +23,11 @@ static constexpr char kBackupPath[] = "/emoji/emoji.pack.bak";
 
 // Plain http on purpose: on-device TLS needs ~30 KB of internal heap for the
 // handshake, and the pack is checked below before it is used.
+#if APEX_EXTRAS
+static constexpr char kUrl[] = "http://upstream.invalid/emoji/emoji.pack";   // APEX: disabled (blocked before any request)
+#else
 static constexpr char kUrl[] = "http://wadamesh.com/emoji/emoji.pack";
+#endif
 
 // EmojiPack.cpp's format: a 32-byte header, then the tables it points at.
 static constexpr uint32_t kHeaderSize = 32;

@@ -24,7 +24,12 @@ static SntpClockPush s_sntp_push;
 #include "helpers/WifiRejoinPolicy.h"         // when the loop rejoins a dropped/failed Wi-Fi link (#685)
 #include "helpers/WifiRoam.h"                 // which saved network that rejoin tries next
 #include "ui-touch/i18n.h"                    // translated Pager transport-state alerts
+#include "ApexBrand.h"                     // APEX: product name macros
+#if APEX_EXTRAS
+#include "apex_mark_rgb.h"                   // APEX: APEX mark in place of the upstream one (same names and size)
+#else
 #include "wadamesh_mark_rgb.h"               // anti-aliased mesh-mark (RGB565) for the pre-LVGL boot screen
+#endif
 #include "ui-touch/TouchSleep.h"             // idle light-sleep controller (loopEnd called at end of loop())
 #include "ui-touch/device_caps.h"            // CAP_BLE_KEYBOARD: keyboard mode keeps the phone link paused from boot
 #endif
@@ -927,7 +932,11 @@ void setup() {
     }
     display.setColor((ColorVal)0x0000);
     display.setTextSize(2);
+    #if APEX_EXTRAS
+    display.drawTextCentered(display.width() / 2, display.height() / 2 + 71 - 8, "APEX MESH OS");
+#else
     display.drawTextCentered(display.width() / 2, display.height() / 2 + 71 - 8, "WADAMESH");
+#endif
     display.endFrame();
 #else
     // Paint the WADAMESH mesh mark the instant the panel is up, so the logo is on
@@ -988,7 +997,7 @@ void setup() {
       display.setColor((ColorVal)0xF800);     // red
       display.drawTextCentered(display.width() / 2, display.height() / 2 - 20, "LoRa radio not detected");
       display.setColor((ColorVal)0xFFFF);     // white
-      display.drawTextCentered(display.width() / 2, display.height() / 2 + 2,  "wadamesh needs the LoRa module.");
+      display.drawTextCentered(display.width() / 2, display.height() / 2 + 2,  APEX_PRODUCT_NAME " needs the LoRa module.");
       display.drawTextCentered(display.width() / 2, display.height() / 2 + 16, "Check it is fitted, then power-cycle.");
       display.endFrame();
     }
