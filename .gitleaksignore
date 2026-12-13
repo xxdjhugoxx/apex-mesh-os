@@ -1,0 +1,3 @@
+# MeshCore's well-known PUBLIC channel key (published in MeshCore docs) in a unit test, not a secret
+005298798e68f4bffc1b1f47c1c5ff376f59a63e:test/test_apex_privacy.cpp:generic-api-key:105
+005298798e68f4bffc1b1f47c1c5ff376f59a63e:test/test_apex_privacy.cpp:generic-api-key:107

@@ -56,3 +56,5 @@ tanmatsu/tools/dev_appfs.bin
 deploy/site/changelog.html
 src/ui-touch/doc_radio_apps.h
 scripts/apex/__pycache__/
+__pycache__/
+*.pyc
