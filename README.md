@@ -1,179 +1,90 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/wadamesh-readme-dark.svg">
-    <img alt="WADAMESH" src="assets/wadamesh-readme-light.svg" width="440">
-  </picture>
-</p>
+# APEX Mesh OS
 
-<p align="center"><b>A real touchscreen UI for your mesh radio.</b> &middot; open source &middot; GPL-3.0</p>
+**Off-grid team messaging and maps for the LilyGo T-Deck / T-Deck Plus, on the MeshCore LoRa mesh.**
 
-Touch-UI [MeshCore](https://github.com/meshcore-dev/MeshCore) companion-radio
-firmware for the **LilyGo T-Deck / T-Deck Plus**, **Heltec V4 + TFT** and other boards
-(ESP32-S3).
+APEX Mesh OS is a touchscreen + keyboard firmware for the LilyGo T-Deck. It talks to any MeshCore network and to the
+MeshCore phone apps, and adds a team-first home screen, delivery tracking, privacy guards, offline maps from your
+own map server, and team position sharing that ATAK can read.
 
-An LVGL touch UI (map, chat, contacts, channels, settings) split out of
-[meshcomod](https://github.com/ALLFATHER-BV/meshcomod). The app depends on a
-MeshCore fork via PlatformIO `lib_deps`.
+Based on MeshCore (MIT) and wadamesh (GPL-3.0).
 
-## Boards
+- **One-click install:** https://APEX_GH_OWNER.github.io/apex-mesh-os/ (Chrome or Edge on a PC)
+- **Releases:** https://github.com/APEX_GH_OWNER/apex-mesh-os/releases
 
-See **[DEVICES.md](DEVICES.md)** for the full support matrix, install paths and
-per-board status.
+## Features
+- **APEX home**: tile grid with unread badges, live mini-map, RSSI/SNR graphs, node and repeater counts.
+- **Delivery status** on every message: Sending, Sent, Repeated (heard N), Delivered (round trip, hops), Failed (tap to retry).
+- **Privacy guards**: lock / warning badges on chats, a "Public: anyone can read" pill, a one-time warning before
+  the first send on a public or #hashtag channel, and a QR to share a private channel.
+- **Nodes view**: who is online, route, battery of repeaters.
+- **Offline maps** on the microSD card, synced automatically over home Wi-Fi from an APEX map server you run
+  yourself (OpenStreetMap data rendered on your own PC), or copied from a PC.
+- **Team tracking**: shares your GPS position only on a **private** team channel (Public is blocked) in the
+  MeshCore TEAM `#TEL`/`#CAP` text format, which MeshCore Open TAK and its ATAK plugin display. Team members appear
+  on the T-Deck map with name, fix age, distance and direction.
+- **Storage page**: SD card present, FAT32 check, size, free space, maps and history usage.
+- Everything from wadamesh: chat, channels, contacts, map, repeater admin, signal tools, Wi-Fi/BLE companion
+  (the MeshCore phone app connects at the same time), keyboard, trackball navigation.
+- **No phone-home**: no update checks, no app store, no telemetry, no upstream services. Updates are flashed over USB.
 
-- LilyGo T-Deck / T-Deck Plus: env `LilyGo_TDeck_companion_radio_touch` (stable)
-- Heltec V4 + TFT + CHSC6x touch: env `heltec_v4_tft_companion_radio_usb_tcp_touch` (stable)
-- Tanmatsu (ESP32-P4): built from `tanmatsu/` (ESP-IDF), ships via the Tanmatsu app store; [sideload guide](TANMATSU_SIDELOAD.md) for running your own build
-- Elecrow ThinkNode M9: env `ThinkNode_M9_companion_radio_touch` (beta); [keyboard & d-pad guide](THINKNODE_M9_SHORTCUTS.md)
-- RAK WisMesh Tap V2 (RAK3312): env `rak_tap_v2_companion_radio_touch` (beta)
-- LilyGo T-Lora Pager: envs `tlora_pager_lr1121_companion_radio_touch` / `tlora_pager_sx1262_companion_radio_touch` (beta); [keyboard shortcuts](TLORA_PAGER_SHORTCUTS.md)
-- Heltec V4-R8 + Expansion Kit V2: env `heltec_v4_r8_tft_companion_radio_usb_tcp_touch` (beta)
-- LilyGo T-Display P4: built from `tdisplay_p4/` (ESP-IDF); AMOLED + SX1262 by default, with `WADA_P4_LCD=1` for TFT-LCD and `WADA_P4_LR2021=1` for LR2021 (beta)
-- Seeed SenseCAP Indicator D1L: env `sensecap_indicator_companion_radio_touch` (experimental, community port, PR #682)
-- Elecrow CrowPanel Advanced 10.1 (ESP32-P4): built from `crowpanel_p4_101/` (ESP-IDF), one image per board revision with `WADA_CP_REV=1.0|1.1|1.2` (experimental, not yet tested on hardware; requires an SX1262 in the wireless slot)
-- Attaky Mesh Series: env `attaky_mesh_series_companion_radio_touch` (beta)
-- Elecrow CrowPanel Advance 3.5: env `crowpanel_35_companion_radio_touch` (beta, hardware validation pending; requires an SX1262 in the expansion slot)
-- Elecrow CrowPanel Advance 5.0: env `crowpanel_50_companion_radio_touch` (beta, hardware validation pending; requires an SX1262 in the wireless slot and the DIP switch set to it)
-- LilyGo T-Watch S3: env `t_watch_s3_companion_radio_touch` (experimental, community port, PR #904)
-- M5Stack Cardputer Zero (Linux, Raspberry Pi CM0) + Cap LoRa-1262: built from `web/` with `-DWADA_ZERO=ON` (`web/zero/build.sh`, release `wadamesh_<N>_arm64.deb` for apt and the CardputerZero app store, or the `wadamesh-zero.tar.gz` archive, from `scripts/build/zero-release.sh`), a native Linux app on the 1.9" LCD and keyboard that drives a MeshCore companion on the same Pi (community port, experimental); **[Cardputer Zero guide](CARDPUTER_ZERO.md)**
+## Supported devices
+- LilyGo **T-Deck** and **T-Deck Plus** (ESP32-S3, SX1262). One image for both; GPS is used when present
+  (T-Deck Plus, or an external GPS).
+- Default radio: US/Canada narrow (910.525 MHz, BW 62.5 kHz, SF7). Change it in the first-boot wizard or Settings > Radio.
 
-## Architecture
+## microSD card
+Maps and message history live on the microSD card. **Use a 32 GB (or smaller) card, formatted FAT32; SanDisk
+recommended.** Without a card everything except offline maps works, and the device tells you what to buy.
+A large map pack is tens of thousands of small files: on a 32 KB-cluster card each takes 32 KB (a full South
+Florida pack, 81k tiles, is about 2.6 GB on the card).
 
-This repo holds only the **app**: the `companion_radio` glue, the `ui-touch`
-LVGL UI, each board's glue/variants, and `platformio.ini`. The **MeshCore
-core is not vendored here**: it's pulled as a library via `lib_deps` from the
-[`ALLFATHER-BV/meshcomod`](https://github.com/ALLFATHER-BV/meshcomod) monorepo
-(the same repo as the non-touch firmware), pinned by a lean source-only `core-*`
-git tag. The touch-app files this repo owns (TouchPrefsStore, WifiRuntimeStore,
-the transports, …) are dropped from the lib via `-DMC_VENDORED_TOUCH_APP` so they
-aren't compiled twice. The build is byte-identical to the original in-tree
-meshcomod firmware.
+## Install / update
+### Easiest: web installer
+Open https://APEX_GH_OWNER.github.io/apex-mesh-os/ in Chrome or Edge, put the T-Deck in boot mode
+(below), click **Install** (first time, erases the device) or **Update** (keeps contacts, channels and chats).
 
-Lua apps use the on-device SDK described in [LUA_APPS.md](LUA_APPS.md). For
-WAV/MP3 playback, including a ready-to-sideload transport test app and exact SD
-and internal-storage paths, see [AUDIO_PLAYBACK_TESTING.md](AUDIO_PLAYBACK_TESTING.md).
-Region discovery, known-region management, and per-channel flood scopes are
-described in [REGIONS.md](REGIONS.md).
+### Boot mode (needed for any flashing)
+1. Power switch ON. 2. Hold the **centre of the trackball** pressed. 3. Plug in USB-C (or press the **reset**
+button on the left side). 4. Release the trackball; the screen stays dark.
 
-## Offline map tiles
+### Manual (esptool-js or esptool.py), files from the release
+| File | Address | When |
+|---|---|---|
+| `apex-mesh-os-vX.Y.Z-tdeck.bin` | `0x0` | First install (Erase Flash first if coming from other firmware) |
+| `otadata-blank.bin` + `apex-mesh-os-vX.Y.Z-tdeck-app.bin` | `0xE000` + `0x10000` | Update without erasing (keeps all data) |
 
-Builds with a microSD card expose a **Transfer** app for authenticated browser
-uploads over the local Wi-Fi network. WadaMesh accepts unpacked 256x256 PNG XYZ
-tiles in a `z/x/y.png` directory tree.
+esptool-js: https://espressif.github.io/esptool-js/ , baud 921600, Connect, add the rows above, Program, then reset.
 
-PNG raster tiles can also be packed as PMTiles v3 archives and copied to the
-SD card as `maps/<name>/<name>.pmtiles`; the archive basename must match its
-directory, e.g. `maps/osm/osm.pmtiles` or `maps/osm-light/osm-light.pmtiles`.
-Enable **Tiles from SD card**, then pick the archive under **Map options → Map
-file**; the choice is remembered across restarts. Without a saved choice the
-`osm` archive is used if present, otherwise the first one found. Archives are
-read-only; tiles missing from the selected archive still load from the
-`maps/osm/z/x/y.png` or `/tiles/z/x/y.jpg` layouts and the normal Wi-Fi tile
-fallback, and **Folder tiles only** turns archives off. JPEG and vector
-PMTiles archives are not supported. An archive larger than 4 GB needs an exFAT
-card (FAT32 cannot hold a file that size); any size works there.
+## Maps for you and your friends
+Map packs are **not** in this repo or the releases. Two ways to get them:
+1. **Copy a card**: unzip a pack zip (made by `render_pack.py --zip`) to the root of a FAT32 card, so it has
+   `MAPS/osm/{z}/{x}/{y}.png`; then Map > Options > tile source microSD.
+2. **Run your own APEX map server** on any Linux PC with Docker and Python 3 + Pillow:
+   ```
+   cd scripts/apex/maps
+   python3 render_pack.py --prepare --region south-florida --work ~/apex-maps --zip   # Geofabrik extract -> tiles
+   python3 map_server.py --port 8097 --packs ~/apex-maps/packs                     # serve on the LAN
+   ```
+   Edit `regions.json` for your own area (any Geofabrik extract). On the T-Deck: Settings > APEX > Offline maps >
+   server `your-pc-ip:8097` > Check server > pick the region > home Wi-Fi > Auto-sync.
 
-Picking an archive moves the zoom into its range if it is outside. With
-**Tiles from SD card** on, **Map options → Zoom: map levels only** limits the
-zoom slider and +/- buttons to the levels the map actually holds: the selected
-archive's zoom range, or with **Folder tiles only** every `z` folder of the
-`maps/osm/z/x/y` and `tiles/z/x/y` trees.
+Tiles are rendered from OpenStreetMap data (c) OpenStreetMap contributors, ODbL, with the OpenMapTiles schema and
+style (c) OpenMapTiles / MapTiler, CC-BY 4.0. Nothing is downloaded from openstreetmap.org's tile servers.
 
-To create a compatible pack with [QGIS](https://qgis.org/):
+## ATAK
+Phones run **MeshCore Open TAK** (Android) + its ATAK plugin; the T-Deck shares its own GPS position on the
+private team channel. The T-Deck's Bluetooth serves one phone app at a time (MeshCore app or Open TAK).
 
-1. Add a map source whose licence and service terms explicitly permit offline
-  or bulk use. A self-hosted source is also suitable. Do **not** bulk-download
-  from `tile.openstreetmap.org`: the official
-  [OSM tile policy](https://operations.osmfoundation.org/policies/tiles/)
-  prohibits offline downloads from that community service.
-2. Frame only the area needed in the QGIS map canvas. Tile counts quadruple at
-  every added zoom level, so a small region and a practical range such as
-  zoom 8 through 16 are preferable to exporting an entire country at zoom 19.
-3. Open **Processing Toolbox → Raster tools → Generate XYZ tiles (Directory)**.
-4. Use the map-canvas extent, choose minimum and maximum zooms within 3–19,
-  select **PNG**, set tile width and height to **256**, leave **Use inverted
-  tile Y axis (TMS conventions)** disabled, and select an output directory.
-5. Confirm the output contains paths such as `12/2048/1362.png`. If obtaining
-  an existing pack instead, extract it first and confirm it has the same XYZ
-  directory layout and that its provider permits offline use and redistribution.
+## Building
+PlatformIO: `pio run -e apex_tdeck -t mergebin` (outputs in `.pio/build/apex_tdeck/`). Optional:
+`APEX_MAP_SERVER=host:port` presets the map server address. Host tests: `scripts/run-host-tests.sh`.
+APEX code is behind `-D APEX_EXTRAS=1` (files `src/ApexBrand.h`, `src/ui-touch/Apex*`, `src/ui-touch/apex/`,
+`scripts/apex/`), so the upstream wadamesh environments still build unchanged.
+Upstream wadamesh documentation: [README.wadamesh.md](README.wadamesh.md).
 
-To upload the pack:
-
-1. Connect the device and the browser to the same Wi-Fi network.
-2. Open **Transfer** from the device's app drawer, visit the displayed URL, and
-  enter the six-digit session code.
-3. Choose **Offline OSM map (/tiles)**, select the generated output folder, and
-  start the upload. The browser ignores unrelated files and uploads valid tiles
-  sequentially while preserving their coordinates.
-4. Existing tiles are skipped by default, allowing an interrupted upload to be
-  resumed. Enable **Replace existing map tiles** when intentionally refreshing
-  a pack.
-5. Close Transfer after completion. In **Map options**, disable **Topographic
-  map** and enable **Tiles from SD card**. Disable Wi-Fi to verify that the
-  uploaded area renders offline.
-
-Individual PNG tiles must be no larger than 256 KB. Keep the map provider's
-required attribution and licence information with any pack you distribute.
-
-## Build
-
-[PlatformIO](https://platformio.org/) pulls the core fork and all libraries
-automatically:
-
-```bash
-pio run -e heltec_v4_tft_companion_radio_usb_tcp_touch   # Heltec V4 TFT
-pio run -e LilyGo_TDeck_companion_radio_touch            # LilyGo T-Deck
-pio run -e crowpanel_35_companion_radio_touch             # CrowPanel Advance 3.5
-pio run -e crowpanel_50_companion_radio_touch             # CrowPanel Advance 5.0
-# or just `pio run` to build the configured default environments
-```
-
-Flash with the NVS-preserving 4-component chain (bootloader / partitions /
-boot_app0 / firmware at `0x0 / 0x8000 / 0xe000 / 0x10000`) so saved Wi-Fi
-credentials survive, not a merged image, which 0xFF-pads and wipes NVS.
-
-## APEX Mesh OS (this fork)
-
-This tree is **APEX Mesh OS**, a fork of wadamesh `beta_112` (commit `89073eba`) for the LilyGo T-Deck / T-Deck Plus.
-Boot and About say "APEX Mesh OS (based on wadamesh beta_112)". Everything APEX is behind `-D APEX_EXTRAS=1`;
-the stock `LilyGo_TDeck_companion_radio_touch` env builds exactly as upstream.
-
-Build: `pio run -e apex_tdeck` (add `-t mergebin` for a 0x0 image). Defaults to US/Canada narrow
-(910.525 MHz, BW 62.5, SF7).
-
-What APEX adds:
-- APEX home: a dark cyan tile grid (Messages/Channels with unread badges, live mini-map, RSSI and SNR graphs,
-  Nodes, Repeaters, Contacts, Radio, Files, Settings, Advert, Apps, Widgets, Power). Launcher > Home style
-  switches back to the wadamesh home.
-- Nodes / Repeaters page: icon sidebar, "N of M online", cards with type, battery (when known), route, last heard.
-- DM status: Sending → Sent, waiting for ACK → Repeated (heard N) → Delivered (RTT, hops), or Failed after an ACK
-  timeout with tap-to-retry (wadamesh's own resend). Channel posts say there is no channel ACK.
-- Privacy: lock/warning badges on chat rows, a privacy pill in the open chat, a one-time warning before the first
-  post to a public or #hashtag channel.
-- QR code for private channel shares (`meshcore://channel/add`).
-
-APEX files (MIT, SPDX headers): `src/ui-touch/ApexDelivery.h`, `ApexPrivacy.h/.cpp`, `ApexState.cpp`,
-`src/ui-touch/apex/*`, `test/test_apex_*.cpp`, `web/scripts/apex-shots.wada`. The small hooks in upstream files
-(`MyMesh.cpp/.h`, `UITask.cpp/.h`, `RepeaterAdminApp.h`, `web/mesh/WebMesh.cpp`, `device_caps.h`,
-`platformio.ini`) are under the files' existing licenses. **The combined firmware is GPL-3.0-or-later**: anyone
-who distributes or sells APEX Mesh OS binaries must also provide the complete corresponding source under the GPL.
-All wadamesh and MeshCore credits and the [NOTICE](NOTICE) file are kept.
-
-## Contributing
-
-Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). One topic per
-PR; inbound contributions are accepted under the project's GPL-3.0 license.
-
-## License
-
-**GPL-3.0-or-later**: see [LICENSE](LICENSE). wadamesh is copyleft: anyone who
-distributes a build or a fork must also make their source available under the GPL.
-This keeps the UI open and concentrates community effort instead of fragmenting it
-into closed forks.
-
-wadamesh incorporates and depends on
-[MeshCore](https://github.com/meshcore-dev/MeshCore) (MIT, © Scott Powell /
-rippleradios.com) and other third-party components; see [NOTICE](NOTICE) for the
-full list and their licenses. MeshCore-derived files keep their MIT notices; the
-combined work is distributed under the GPL (MIT is GPL-compatible). The MeshCore
-fork that wadamesh builds against stays **MIT** on purpose, so its Wi-Fi/BLE hooks
-remain upstreamable to MeshCore.
+## License and credits
+APEX Mesh OS is free software under the **GNU GPL v3.0 or later** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+It contains code from **MeshCore** (MIT, Scott Powell / rippleradios.com) and **wadamesh** (GPL-3.0-or-later,
+ALLFATHER-BV); APEX's own files are MIT (SPDX headers), combined under the GPL. Anyone who distributes or sells
+APEX Mesh OS binaries or devices with it must also provide the complete corresponding source under the GPL.
+The device itself lists the licenses under Settings > Device > Open-source licenses.
