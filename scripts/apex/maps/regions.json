@@ -1,0 +1,24 @@
+{
+  "attribution": "Map data (c) OpenStreetMap contributors (ODbL), openstreetmap.org/copyright. Style (c) OpenMapTiles / MapTiler (CC-BY 4.0).",
+  "regions": [
+    {
+      "id": "south-florida",
+      "name": "South Florida",
+      "note": "Miami-Dade, Broward, Palm Beach at z8-16; all of Florida at z5-11",
+      "osm_extract": "florida",
+      "parts": [
+        {"name": "Florida", "bbox": [-87.64, 24.39, -79.97, 31.00], "zmin": 5, "zmax": 11},
+        {"name": "Miami-Dade + Broward + Palm Beach", "bbox": [-80.89, 25.13, -80.03, 26.97], "zmin": 8, "zmax": 16}
+      ]
+    },
+    {
+      "id": "florida-overview",
+      "name": "Florida overview (small)",
+      "note": "All of Florida at z5-12, about 10k tiles: a quick test pack",
+      "osm_extract": "florida",
+      "parts": [
+        {"name": "Florida", "bbox": [-87.64, 24.39, -79.97, 31.00], "zmin": 5, "zmax": 12}
+      ]
+    }
+  ]
+}
