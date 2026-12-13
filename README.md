@@ -131,6 +131,33 @@ Flash with the NVS-preserving 4-component chain (bootloader / partitions /
 boot_app0 / firmware at `0x0 / 0x8000 / 0xe000 / 0x10000`) so saved Wi-Fi
 credentials survive, not a merged image, which 0xFF-pads and wipes NVS.
 
+## APEX Mesh OS (this fork)
+
+This tree is **APEX Mesh OS**, a fork of wadamesh `beta_112` (commit `89073eba`) for the LilyGo T-Deck / T-Deck Plus.
+Boot and About say "APEX Mesh OS (based on wadamesh beta_112)". Everything APEX is behind `-D APEX_EXTRAS=1`;
+the stock `LilyGo_TDeck_companion_radio_touch` env builds exactly as upstream.
+
+Build: `pio run -e apex_tdeck` (add `-t mergebin` for a 0x0 image). Defaults to US/Canada narrow
+(910.525 MHz, BW 62.5, SF7).
+
+What APEX adds:
+- APEX home: a dark cyan tile grid (Messages/Channels with unread badges, live mini-map, RSSI and SNR graphs,
+  Nodes, Repeaters, Contacts, Radio, Files, Settings, Advert, Apps, Widgets, Power). Launcher > Home style
+  switches back to the wadamesh home.
+- Nodes / Repeaters page: icon sidebar, "N of M online", cards with type, battery (when known), route, last heard.
+- DM status: Sending → Sent, waiting for ACK → Repeated (heard N) → Delivered (RTT, hops), or Failed after an ACK
+  timeout with tap-to-retry (wadamesh's own resend). Channel posts say there is no channel ACK.
+- Privacy: lock/warning badges on chat rows, a privacy pill in the open chat, a one-time warning before the first
+  post to a public or #hashtag channel.
+- QR code for private channel shares (`meshcore://channel/add`).
+
+APEX files (MIT, SPDX headers): `src/ui-touch/ApexDelivery.h`, `ApexPrivacy.h/.cpp`, `ApexState.cpp`,
+`src/ui-touch/apex/*`, `test/test_apex_*.cpp`, `web/scripts/apex-shots.wada`. The small hooks in upstream files
+(`MyMesh.cpp/.h`, `UITask.cpp/.h`, `RepeaterAdminApp.h`, `web/mesh/WebMesh.cpp`, `device_caps.h`,
+`platformio.ini`) are under the files' existing licenses. **The combined firmware is GPL-3.0-or-later**: anyone
+who distributes or sells APEX Mesh OS binaries must also provide the complete corresponding source under the GPL.
+All wadamesh and MeshCore credits and the [NOTICE](NOTICE) file are kept.
+
 ## Contributing
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). One topic per

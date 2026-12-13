@@ -6,6 +6,11 @@ the terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
 version. See the LICENSE file for the full text.
 
+APEX Mesh OS (fork of wadamesh)
+    The APEX additions (src/ui-touch/Apex*.{h,cpp}, src/ui-touch/apex/*,
+    test/test_apex_*.cpp) are MIT licensed (see their SPDX headers). The
+    combined firmware remains GPL-3.0-or-later.
+
 ================================================================================
 Third-party components and their licenses
 ================================================================================
