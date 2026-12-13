@@ -931,6 +931,9 @@ void raRenderStatus() {
   const bool h = s_ra->has_status;
   auto set = [&](int i, const char* t) { if (s_ra_stat_lbl[i] && lv_obj_is_valid(s_ra_stat_lbl[i])) setLabelIfChanged(s_ra_stat_lbl[i], t); };
   if (h) {
+#if APEX_EXTRAS
+    apexNoteBattery(s_ra->pub, s.batt_mv);   // APEX: the Nodes view shows the last battery reading
+#endif
     snprintf(b, sizeof b, "%u.%02u V", s.batt_mv / 1000, (s.batt_mv % 1000) / 10); set(RA_ST_BATT, s.batt_mv ? b : "-");
     RAP::fmtDuration(s.uptime_secs, b, sizeof b); set(RA_ST_UP, b);
     snprintf(b, sizeof b, "%d dBm", (int)s.noise_floor); set(RA_ST_NOISE, b);

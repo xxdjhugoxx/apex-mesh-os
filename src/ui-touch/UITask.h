@@ -298,6 +298,12 @@ public:
    *  and flip their delivery state to DELIV_DELIVERED so the chat detail
    *  shows the double-check. No-op if no match. */
   void onMessageAcked(uint32_t ack_hash);
+#if APEX_EXTRAS
+  /** APEX: a sent DM got no ACK within the app-style wait -> DELIV_FAILED (the
+   *  bubble then offers wadamesh's own tap-to-resend). A late ACK still flips it
+   *  to DELIVERED through onMessageAcked. */
+  void apexMarkAckFailed(uint32_t ack_hash);
+#endif
   /** Trace-ping reply landed: open a modal with the bidirectional SNR
    *  numbers. Called by MyMesh::onTraceRecv when the trace's tag matches
    *  the one we issued from the contact action sheet's Trace Ping button. */

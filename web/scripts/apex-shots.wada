@@ -1,0 +1,72 @@
+# APEX Mesh OS screenshot tour at 320x240 (T-Deck size); build with -DWADA_SIM_SMALL=1 -DAPEX_EXTRAS=1
+wait 5000
+tap 60 162
+wait 5000
+shot 01-apex-home
+tap 198 117
+wait 2000
+shot 02-nodes
+key esc
+wait 1500
+tap 275 117
+wait 2000
+shot 03-repeaters
+key esc
+wait 1500
+wheel 160 150 200
+wait 1200
+shot 04-home-row4
+wheel 160 150 -400
+wait 1000
+tap 32 216
+wait 2500
+shot 05-chats-privacy-badges
+tap 150 70
+wait 2500
+shot 06-public-pill
+tap 140 222
+wait 800
+type Testing from APEX
+key enter
+wait 1200
+shot 07-public-warning
+tap 160 161
+wait 3000
+wheel 160 120 3000
+wait 1500
+shot 08-channel-repeated
+key esc
+wait 1500
+tap 150 115
+wait 2500
+tap 140 222
+wait 800
+type Are you on the ridge?
+key enter
+wait 150
+wheel 160 120 3000
+wait 250
+shot 09-dm-waiting-ack
+wait 4500
+wheel 160 120 3000
+wait 800
+shot 10-dm-delivered
+key esc
+wait 1500
+tap 267 36
+wait 1500
+tap 160 85
+wait 1500
+tap 150 153
+wait 500
+type Family
+wait 2000
+wheel 160 150 400
+wait 800
+tap 100 230
+wait 2500
+shot 11-channel-share
+wheel 160 150 240
+wait 800
+shot 12-channel-qr
+quit

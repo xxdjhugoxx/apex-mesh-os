@@ -202,6 +202,9 @@ static bool s_city_on_home = false;
 #include "LockedPaperRefresh.h" // host-tested: how often a retained e-paper lock frame is repainted
 #include "PaperTapHold.h"      // host-tested: when an e-paper frame waits instead of going to the panel
 #include "NotifyAlert.h"       // host-tested: what a new message sounds and buzzes (#730)
+#if APEX_EXTRAS
+#include "apex/ApexUiFwd.inc"   // APEX Mesh OS hooks (MIT); implementation: apex/ApexUi.inc
+#endif
 #if defined(DOC_CAPTURE)
 extern int g_cst_debug;          // Constellation.cpp: profiling knob for capture builds
 #endif
@@ -13216,6 +13219,9 @@ static void openChannelShareModal(const char* channel_name, const uint8_t secret
   useChainedFont(bl);
   lv_label_set_text(bl, TR("Copy secret"));
   lv_obj_center(bl);
+#if APEX_EXTRAS
+  apexChannelShareQr(body, y + 44, s_channel_share_name, secret);   // APEX: meshcore://channel/add QR
+#endif
 }
 
 // Per-channel long-press sheet: [Share secret] [Remove channel] [Cancel].
@@ -19753,6 +19759,9 @@ static void sysInfoTextRest(char* buf, size_t cap) {
   p += snprintf(buf + p, cap - p,
                 "Build\n  %s\n  %s\n  on meshcomod %s (MeshCore)\n  WADAMESH TOUCH\n",
                 FIRMWARE_VERSION, FIRMWARE_BUILD_DATE, FIRMWARE_CORE_VERSION);
+#if APEX_EXTRAS
+  p += snprintf(buf + p, cap - p, "  APEX Mesh OS %s\n  (based on wadamesh %s)\n", APEX_VERSION, APEX_WADA_BASE);
+#endif
 #if defined(WADAMESH_FORK_BUILD)
   // Defined in platformio.ini for this fork's builds; absent upstream.
   p += snprintf(buf + p, cap - p, "  unofficial fork build\n");
@@ -27132,6 +27141,9 @@ static void createPrivateChannelSubmitCb(lv_event_t* e) {
   }
 #endif
   if (g_lv.task) g_lv.task->showAlert(TR("Channel created"), 1200);
+#if APEX_EXTRAS
+  if (hn == 0) apexAfterChannelCreate(name, secret);   // APEX: a new random key -> show its QR to share
+#endif
 }
 
 // ===== Contacts → Add manually (pubkey + name) ==============================
@@ -50864,6 +50876,9 @@ static void chatBuildFoot(const UITask::UIMessage& m, bool channel_mode, ChatFoo
     }
     return;
   }
+#if APEX_EXTRAS
+  if (apexChatFoot(m, channel_mode, f.text, sizeof f.text, &f.fg, &f.dots, ts)) return;   // APEX status line
+#endif
   if (channel_mode) {
     const uint8_t reps = m.sent_fp ? the_mesh.uiRepeatsForFp(m.sent_fp) : 0;
     if (reps > 0) {
@@ -53595,6 +53610,9 @@ static void refreshChatList(LvChatPanel& p) {
     lv_obj_t* av = makeGlyphAvatar(btn, vis_name, ch ? GLYPH_SQUARE : GLYPH_CIRCLE, kAv);
     lv_obj_add_flag(av, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_align(av, LV_ALIGN_LEFT_MID, kPadL, 0);
+#if APEX_EXTRAS
+    apexRowBadge(btn, ch, name, kPadL, kAv);   // APEX: lock = private, warning = public/hashtag
+#endif
     {
       char eb[20];
       if (touchPrefsGetChannelEmoji(name, eb, sizeof eb) || (!ch && nameFirstEmoji(vis_name, eb, sizeof eb)))
@@ -66655,6 +66673,9 @@ static void openAppGridSheet() {
 #endif
   s_appgrid_size = appGridChoiceRow(card, inner_w, "App icons", TR("Compact"), TR("Large"),
                                    touchPrefsGetAppGridLarge(), appGridChooseCb);
+#if APEX_EXTRAS
+  apexLauncherRows(card, inner_w);   // APEX: Home style = APEX tiles / wadamesh
+#endif
   appGridSync();
   lv_obj_move_foreground(s_appgrid_sheet);
 }
@@ -66753,7 +66774,15 @@ static void drawerStepCb(lv_event_t* e) {
 }
 #endif  // CAP_FIXED_NAVIGATION
 
+#if APEX_EXTRAS
+#include "apex/ApexUi.inc"   // APEX Mesh OS UI (MIT)
+static void openAppDrawer() {
+  if (apexHomeEnabled() && !s_apex_wada_drawer) apexRenderHome();   // APEX tiles take the drawer's place
+  else renderAppDrawer(true);
+}
+#else
 static void openAppDrawer() { renderAppDrawer(true); }
+#endif
 
 static void renderAppDrawer(bool scanInstalled) {
   closeAppDrawer();
@@ -74449,7 +74478,11 @@ static void buildBootSplash() {
   lv_obj_t* wm = s_splash_wm = lv_label_create(s_splash_root);
   lv_label_set_recolor(wm, true);
   char wordmark[48];
+#if APEX_EXTRAS
+  snprintf(wordmark, sizeof wordmark, "%s", "APEX#22D3EE  MESH OS#");
+#else
   snprintf(wordmark, sizeof wordmark, "%s", TR("WADA#15B6A6 MESH#"));
+#endif
   normalizeLightSurfaceRecolor(wordmark);
   lv_label_set_text(wm, wordmark);
   lv_obj_set_style_text_font(wm, &g_font_semi_16, LV_PART_MAIN);
@@ -74460,7 +74493,11 @@ static void buildBootSplash() {
   // The build channel, quiet, under it.
   lv_obj_t* sub = s_splash_sub = lv_label_create(s_splash_root);
   char subu[32];
+#if APEX_EXTRAS
+  uiUpperUtf8(subu, sizeof subu, "based on wadamesh " APEX_WADA_BASE);
+#else
   uiUpperUtf8(subu, sizeof subu, TR("TOUCH BETA"));
+#endif
   lv_label_set_text(sub, subu);
   lv_obj_set_style_text_font(sub, &g_font_12, LV_PART_MAIN);
   lv_obj_set_style_text_color(sub, quiet, LV_PART_MAIN);
@@ -84418,6 +84455,9 @@ bool UITask::sendComposerToActiveThread(const char* override_text) {
       showAlert(TR("Channel not found"), 1500);
       return false;
     }
+#if APEX_EXTRAS
+    if (!override_text && apexGatePublicSend(cd)) return false;   // APEX: one-time public-channel confirm
+#endif
     uint32_t ts = the_mesh.getRTCClock()->getCurrentTimeUnique();
     ts = core_clock_ratchets::nextSendTs(ts, s_last_ui_tx_ts);
     {
@@ -84753,6 +84793,9 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
     if (pz >= k_map_zoom_min && pz <= k_map_zoom_max) s_map_zoom = pz; }
   s_map_zoom_buttons = touchPrefsGetMapZoomButtons();   // map zoom control: slider (default) vs +/- buttons
   s_home_is_drawer   = touchPrefsGetHomeIsDrawer();     // Home tab default: the widgets (default) vs app drawer
+#if APEX_EXTRAS
+  apexInit();   // APEX prefs (APEX tiles make Home open on the grid); the tick starts once LVGL is up
+#endif
   // Monitor RX/RAW log rings live in PSRAM (2×28×80 = 4.4 KB) so they don't sit
   // in scarce internal DRAM that Wi-Fi DMA needs. Zero-init; the push/collect
   // helpers null-guard, so a (vanishingly unlikely) OOM just drops Monitor logs.
@@ -85908,6 +85951,9 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
     setupWizardMaybeOpen();
     // Drawer-as-home pref: open the launcher as the initial Home view (but not over
     // the first-boot wizard, and only when Home is the active tab).
+#if APEX_EXTRAS
+    apexStartTick();   // APEX: delivery timeouts, chat privacy pill, live home tiles (needs LVGL up)
+#endif
     if (s_home_is_drawer && !s_setup_root && getActiveTab() == HOME_TAB_INDEX) setHomeDrawer(true);
 #if defined(ESP32)
     // After the drawer: it lives on the top layer too, and opened after the notice it
@@ -92495,6 +92541,9 @@ static const PopupEnt k_popup_registry[] = {
   { P_OPEN(s_ct_sort_sheet),         []{ ctSortSheetClose(); },           PF_COUNT },
   { P_OPEN(s_ctd_overlay),           nullptr,                             PF_COUNT },   // bulk-delete progress: block keys only
   { P_OPEN(s_mentions_root),         []{ closeMentionsScreen(); },        PF_COUNT },
+#if APEX_EXTRAS
+  { P_OPEN(s_apex_nodes_root),       []{ apexNodesClose(); },             PF_COUNT },   // APEX Nodes view
+#endif
   { []{ return s_ct_select_mode; },  []{ ctSetSelectMode(false); },       0 },          // a MODE: Esc leaves it, but it is not "a popup is open"
   { []{ return s_map_pick_active; }, []{ mapPickExit(); },                0 },          // Map > position pick: Back cancels it, like its Cancel button
   { []{ return s_hw_arrange; },      []{ hwArrangeDone(); },              PF_COUNT | PF_SWIPE },   // Arrange Home: Back is Done; drags must not switch tabs

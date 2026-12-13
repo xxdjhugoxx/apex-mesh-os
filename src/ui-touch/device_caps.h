@@ -64,7 +64,11 @@
   #define CAP_TOUCH        1   // mouse / touch
   #define CAP_ROTATABLE    0   // no rotation setting: the page follows the window, and a turn
                                // of the phone restarts the UI in the other layout (data kept)
+#if defined(WADA_SIM_SMALL)
+  #define CAP_LARGE_SCREEN 0   // APEX: T-Deck-sized fonts for 320x240 simulator screenshots (opt-in)
+#else
   #define CAP_LARGE_SCREEN 1   // large-panel layouts and the UI-size fonts at every size
+#endif
   #define CAP_SD           0   // no card; storage is the host directory behind SPIFFS
   #define CAP_FILESYSTEM   0
   #define CAP_GPS          1   // the computer's / phone's location (web/platform/WebLocation.h)
