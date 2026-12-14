@@ -8,8 +8,8 @@ own map server, and team position sharing that ATAK can read.
 
 Based on MeshCore (MIT) and wadamesh (GPL-3.0).
 
-- **One-click install:** https://APEX_GH_OWNER.github.io/apex-mesh-os/ (Chrome or Edge on a PC)
-- **Releases:** https://github.com/APEX_GH_OWNER/apex-mesh-os/releases
+- **One-click install:** https://xxdjhugoxx.github.io/apex-mesh-os/ (Chrome or Edge on a PC)
+- **Releases:** https://github.com/xxdjhugoxx/apex-mesh-os/releases
 
 ## Features
 - **APEX home**: tile grid with unread badges, live mini-map, RSSI/SNR graphs, node and repeater counts.
@@ -44,7 +44,7 @@ T-Deck cannot use: Settings > APEX > Storage warns about it. A county is 30-110 
 
 ## Install / update
 ### Easiest: web installer
-Open https://APEX_GH_OWNER.github.io/apex-mesh-os/ in Chrome or Edge, put the T-Deck in boot mode
+Open https://xxdjhugoxx.github.io/apex-mesh-os/ in Chrome or Edge, put the T-Deck in boot mode
 (below), click **Install** (first time, erases the device) or **Update** (keeps contacts, channels and chats).
 
 ### Boot mode (needed for any flashing)
