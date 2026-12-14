@@ -1,0 +1,1685 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 the APEX Mesh OS authors.
+//
+// APEX Mesh OS 0.4 (MIT; the combined firmware is GPL-3.0 with wadamesh). Included once
+// from UITask.cpp right after apex/ApexV03.inc.
+//
+//   - Offline-first map: tiles come from the SD card only. Fetching missing tiles while
+//     browsing is a setting, off by default; with it on, tiles land on the card. The zoom
+//     stops at the deepest level installed where the map is centred; past a region's edge
+//     the last level is enlarged ("max detail for this area"), and a tile nobody has is a
+//     calm grid with "Not downloaded" instead of white.
+//   - Offline maps by region (City / County / State / Country): ONE PMTiles file per region
+//     at /MAPS/<id>/<id>.pmtiles, downloaded as one resumable HTTP stream (Range), several
+//     regions side by side, each listed with its size and date, Update and Delete.
+//   - Storage: the card's physical size next to the volume the device can use, the real
+//     cluster size from FatFs, and the "old partitions" warning (ApexSdLayout.h).
+//   - Time: DST Auto / On / Off and a +/- 1 hour quick fix over the zone's POSIX rule, the
+//     time source, a zone suggested from GPS (ApexTime.h).
+//   - First-boot wizard: "Time and zone" and "Offline maps" steps.
+//
+// Nothing here changes MeshCore's crypto, packet format, ACK or routing.
+
+#include "../ApexCatalog.h"
+#include "../ApexSdLayout.h"
+#include "../../helpers/ApexTime.h"
+#include "../../helpers/TimeZones.h"
+
+bool apexSdVolumeInfo(uint8_t drive, uint32_t* cluster_bytes, uint8_t* fs_type, uint64_t* free_bytes);   // ApexSdInfo.cpp
+
+static constexpr int kAxQMax = 8, kAxCatMax = 128, kAxInstMax = 16;
+
+// ======================================================================
+// 0.4 prefs (namespace "apex")
+// ======================================================================
+struct ApexCfg4 {
+  bool fetch_browse = false;   // "Fetch missing tiles while browsing" (off: SD only)
+  bool keep_awake = false;     // keep the screen on while a region downloads
+  bool dl_paused = false;      // the user paused the queue
+  uint8_t nq = 0;              // download queue (resumes after a reboot)
+  apex::Region q[kAxQMax];
+};
+static ApexCfg4 s_c4;
+
+static void apexCfg4Load() {
+  Preferences p;
+  if (!p.begin("apex", true)) return;
+  s_c4.fetch_browse = p.getUChar("fetch_br", 0) != 0;
+  s_c4.keep_awake = p.getUChar("keep_aw", 0) != 0;
+  s_c4.dl_paused = p.getUChar("dl_pause", 0) != 0;
+  const size_t n = p.getBytesLength("dl_q");
+  if (n && n % sizeof(apex::Region) == 0 && n / sizeof(apex::Region) <= kAxQMax) {
+    p.getBytes("dl_q", s_c4.q, n);
+    s_c4.nq = (uint8_t)(n / sizeof(apex::Region));
+  }
+  p.end();
+}
+static void apexCfg4Save() {
+  Preferences p;
+  if (!p.begin("apex", false)) return;
+  p.putUChar("fetch_br", s_c4.fetch_browse ? 1 : 0);
+  p.putUChar("keep_aw", s_c4.keep_awake ? 1 : 0);
+  p.putUChar("dl_pause", s_c4.dl_paused ? 1 : 0);
+  if (s_c4.nq) p.putBytes("dl_q", s_c4.q, sizeof(apex::Region) * s_c4.nq);
+  else p.remove("dl_q");
+  p.end();
+}
+
+static bool apexFetchWhileBrowsing() { return s_c4.fetch_browse; }
+
+// ======================================================================
+// SD card: sizes, cluster, layout, installed regions (worker-filled)
+// ======================================================================
+struct ApexSd4 {
+  volatile bool valid = false, busy = false;
+  bool present = false;
+  uint8_t fs_type = 0;             // 1 FAT12, 2 FAT16, 3 FAT32, 4 exFAT
+  uint32_t cluster = 0;            // bytes, from FatFs (the mounted volume)
+  uint64_t card = 0;               // the card's own size (CSD)
+  uint64_t total = 0, used = 0, free = 0;
+  apex::sdlayout::Layout layout;
+  bool layout_read = false;
+  uint32_t hist_files = 0; uint64_t hist_bytes = 0;
+  uint64_t maps_bytes = 0;
+};
+static ApexSd4 s_sd4;
+static apex::Region s_ax_inst[kAxInstMax];   // installed regions (region.txt on the card)
+static uint64_t s_ax_inst_size[kAxInstMax];  // their .pmtiles size on the card
+static volatile int s_ax_inst_n = 0;
+static volatile uint32_t s_ax_inst_gen = 0;  // bumped when the list changed
+
+static uint64_t apexSdFree() { return s_sd4.free ? s_sd4.free : (s_sd4.total > s_sd4.used ? s_sd4.total - s_sd4.used : 0); }
+
+#if APEX_HW && CAP_MAP_PMTILES
+static portMUX_TYPE s_ax_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void apexScanInstalled(uint64_t* maps_bytes) {
+  static apex::Region tmp[kAxInstMax];
+  static uint64_t tmp_sz[kAxInstMax];
+  int n = 0;
+  *maps_bytes = 0;
+  File d = SD.open("/MAPS");
+  if (d && d.isDirectory()) {
+    for (int guard = 0; guard < 64 && n < kAxInstMax; ++guard) {
+      bool is_dir = false;
+      String e = d.getNextFileName(&is_dir);
+      if (!e.length()) break;
+      if (!is_dir) continue;
+      const char* base = strrchr(e.c_str(), '/');
+      base = base ? base + 1 : e.c_str();
+      if (!apex::idOk(base)) continue;
+      char p[96];
+      snprintf(p, sizeof p, "/MAPS/%s/region.txt", base);
+      File f = SD.open(p, FILE_READ);
+      if (!f) continue;
+      char line[256] = {0};
+      f.read((uint8_t*)line, sizeof line - 1);
+      f.close();
+      if (!apex::parseRegion(line, tmp[n]) || strcmp(tmp[n].id, base)) continue;
+      snprintf(p, sizeof p, "/MAPS/%s/%s.pmtiles", base, base);
+      File m = SD.open(p, FILE_READ);
+      if (!m) continue;   // a download that never finished: region.txt is written last
+      tmp_sz[n] = m.size();
+      m.close();
+      *maps_bytes += tmp_sz[n];
+      ++n;
+    }
+  }
+  if (d) d.close();
+  portENTER_CRITICAL(&s_ax_mux);
+  memcpy(s_ax_inst, tmp, sizeof(apex::Region) * n);
+  memcpy(s_ax_inst_size, tmp_sz, sizeof(uint64_t) * n);
+  s_ax_inst_n = n;
+  ++s_ax_inst_gen;
+  portEXIT_CRITICAL(&s_ax_mux);
+}
+
+static void apexDirBytes4(const char* path, uint32_t& files, uint64_t& bytes, int depth) {
+  File d = SD.open(path);
+  if (!d || !d.isDirectory()) return;
+  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    if (f.isDirectory()) { if (depth < 3) { char p[96]; snprintf(p, sizeof p, "%s/%s", path, f.name()); apexDirBytes4(p, files, bytes, depth + 1); } }
+    else { ++files; bytes += f.size(); }
+    f.close();
+  }
+}
+
+static void apexSdStat4Worker() {
+  ApexSd4 st;
+  st.present = mapSdStorageMounted();
+  if (st.present) {
+    st.card = SD.cardSize();
+    st.total = SD.totalBytes();
+    st.used = SD.usedBytes();
+    // The volume FatFs mounted: its cluster size and type (exact, from the mount itself).
+    uint32_t cl = 0; uint8_t ft = 0; uint64_t fr = 0;
+    if (apexSdVolumeInfo(sdDriveNumber(), &cl, &ft, &fr)) { st.cluster = cl; st.fs_type = ft; st.free = fr; }
+    // The card's partitions (to explain a volume much smaller than the card).
+    st.layout = apex::sdlayout::parse([](uint64_t lba, uint8_t* buf) {
+      if (lba > 0xFFFFFFFFull) return false;
+      for (int i = 0; i < 3; ++i) { if (SD.readRAW(buf, (uint32_t)lba)) return true; vTaskDelay(pdMS_TO_TICKS(20)); }
+      return false;
+    });
+    st.layout_read = st.layout.scheme != apex::sdlayout::kUnknown;
+    if (!st.cluster && st.layout.vol()) { st.cluster = st.layout.vol()->cluster; st.fs_type = (uint8_t)st.layout.vol()->fs; }
+    apexDirBytes4("/meshcomod/history", st.hist_files, st.hist_bytes, 0);
+    apexScanInstalled(&st.maps_bytes);
+  } else {
+    portENTER_CRITICAL(&s_ax_mux); s_ax_inst_n = 0; ++s_ax_inst_gen; portEXIT_CRITICAL(&s_ax_mux);
+  }
+  st.valid = true;
+  st.busy = false;
+  s_sd4 = st;
+}
+#endif
+
+// ======================================================================
+// Catalog + region downloads (worker task on core 0, beside Wi-Fi)
+// ======================================================================
+static apex::Region* s_ax_cat = nullptr;     // PSRAM, kAxCatMax
+static volatile int s_ax_cat_n = 0;
+static volatile int s_ax_cat_err = 0;        // 0 ok, HTTP code, or <0
+static volatile bool s_ax_cat_done = false;
+
+enum : uint8_t { AXD_IDLE, AXD_WAIT_WIFI, AXD_RUN };
+struct ApexDl {
+  volatile uint8_t state = AXD_IDLE;
+  volatile bool stop = false;
+  volatile bool req_stat = false, req_cat = false, req_dl = false, req_del = false;
+  volatile bool finished = false, installed = false;
+  volatile uint64_t have = 0, total = 0, run_start_have = 0;
+  volatile uint32_t run_start_ms = 0;
+  char del_id[40] = "";
+  char msg[72] = "";
+  bool we_turned_wifi_on = false;
+  uint32_t next_try_ms = 0, wait_until_ms = 0;
+  bool cat_after_wifi = false;
+};
+static ApexDl s_dl;
+
+static void apexServerUrl4(char* out, size_t cap, const char* path) {
+  const char* s = s_cfg_apex.map_srv;
+  snprintf(out, cap, "%s%s%s", strncmp(s, "http://", 7) ? "http://" : "", s, path);
+}
+
+#if APEX_HW && CAP_MAP_PMTILES
+static TaskHandle_t s_ax_worker4 = nullptr;
+
+static void apexFetchCatalog(HTTPClient& http, WiFiClient& cl) {
+  if (!s_ax_cat) { s_ax_cat_err = -2; return; }
+  char url[128];
+  apexServerUrl4(url, sizeof url, "/catalog.txt");
+  http.setReuse(false);
+  if (!http.begin(cl, url)) { s_ax_cat_err = -1; return; }
+  http.setConnectTimeout(4000);
+  http.setTimeout(6000);
+  http.setUserAgent(APEX_HTTP_UA);
+  const int code = http.GET();
+  if (code != 200) { http.end(); s_ax_cat_err = code ? code : -1; return; }
+  WiFiClient* st = http.getStreamPtr();
+  int n = 0;
+  char line[256];
+  size_t ll = 0;
+  const uint32_t t0 = millis();
+  while (st && millis() - t0 < 15000) {
+    const int c = st->read();
+    if (c < 0) { if (!http.connected() && !st->available()) break; vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+    if (c == '\n') {
+      line[ll] = 0;
+      if (n < kAxCatMax && line[0] != '#' && apex::parseRegion(line, s_ax_cat[n])) ++n;
+      ll = 0;
+    } else if (ll + 1 < sizeof line) {
+      line[ll++] = (char)c;
+    }
+  }
+  if (ll && n < kAxCatMax) { line[ll] = 0; if (apex::parseRegion(line, s_ax_cat[n])) ++n; }
+  http.end();
+  s_ax_cat_n = n;
+  s_ax_cat_err = n ? 0 : -3;
+}
+
+// Download the region at the head of the queue into /MAPS/<id>/<id>.pmtiles(.part).
+static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
+  if (!s_c4.nq) return;
+  const apex::Region r = s_c4.q[0];
+  char dir[64], part[112], fin[112], txt[96], url[160];
+  snprintf(dir, sizeof dir, "/MAPS/%s", r.id);
+  snprintf(part, sizeof part, "%s/%s.pmtiles.part", dir, r.id);
+  snprintf(fin, sizeof fin, "%s/%s.pmtiles", dir, r.id);
+  snprintf(txt, sizeof txt, "%s/region.txt", dir);
+  SD.mkdir("/MAPS");
+  SD.mkdir(dir);
+  uint64_t have = 0;
+  { File t = SD.open(part, FILE_READ); if (t) { have = t.size(); t.close(); } }
+  if (have > r.bytes) { SD.remove(part); have = 0; }
+  s_dl.total = r.bytes;
+  s_dl.have = have;
+  s_dl.run_start_have = have;
+  s_dl.run_start_ms = millis();
+  if (have < r.bytes) {
+    char path[80];
+    snprintf(path, sizeof path, "/packs/%s.pmtiles", r.id);
+    apexServerUrl4(url, sizeof url, path);
+    http.setReuse(false);
+    http.useHTTP10(true);   // a plain stream with a Content-Length, never chunked
+    if (!http.begin(cl, url)) { snprintf(s_dl.msg, sizeof s_dl.msg, "bad server address"); return; }
+    http.setConnectTimeout(5000);
+    http.setTimeout(10000);
+    http.setUserAgent(APEX_HTTP_UA);
+    char range[48];
+    if (have) { snprintf(range, sizeof range, "bytes=%llu-", (unsigned long long)have); http.addHeader("Range", range); }
+    const int code = http.GET();
+    if (code == 200 && have) { have = 0; SD.remove(part); s_dl.have = 0; s_dl.run_start_have = 0; }   // the server ignored the range
+    if (code != 200 && code != 206) {
+      http.end();
+      snprintf(s_dl.msg, sizeof s_dl.msg, code == 404 ? "not on the server (yet)" : "server error %d", code);
+      return;
+    }
+    const int64_t len = http.getSize();
+    if (len >= 0 && (uint64_t)len != r.bytes - have) {
+      http.end();
+      snprintf(s_dl.msg, sizeof s_dl.msg, "size mismatch: catalog is out of date, check the server again");
+      return;
+    }
+    File f = SD.open(part, have ? FILE_APPEND : FILE_WRITE);
+    if (!f) { http.end(); snprintf(s_dl.msg, sizeof s_dl.msg, "cannot write the SD card"); return; }
+    const size_t cap = 32 * 1024;
+    uint8_t* buf = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) { f.close(); http.end(); snprintf(s_dl.msg, sizeof s_dl.msg, "out of memory"); return; }
+    WiFiClient* st = http.getStreamPtr();
+    uint32_t last_data = millis(), since_flush = 0;
+    snprintf(s_dl.msg, sizeof s_dl.msg, "downloading");
+    while (have < r.bytes && !s_dl.stop) {
+      if (WiFi.status() != WL_CONNECTED) { snprintf(s_dl.msg, sizeof s_dl.msg, "Wi-Fi lost, will resume"); break; }
+      if (!mapSdStorageMounted()) { snprintf(s_dl.msg, sizeof s_dl.msg, "SD card removed, will resume"); break; }
+      const int a = st ? st->available() : 0;
+      if (a <= 0) {
+        if (millis() - last_data > 20000) { snprintf(s_dl.msg, sizeof s_dl.msg, "server stopped sending, will resume"); break; }
+        vTaskDelay(pdMS_TO_TICKS(5));
+        continue;
+      }
+      const size_t want = (size_t)LV_MIN((uint64_t)cap, LV_MIN((uint64_t)a, r.bytes - have));
+      const int got = st->read(buf, want);
+      if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+      if (f.write(buf, (size_t)got) != (size_t)got) { snprintf(s_dl.msg, sizeof s_dl.msg, "SD card write failed (full?)"); break; }
+      have += (uint64_t)got;
+      s_dl.have = have;
+      last_data = millis();
+      if ((since_flush += (uint32_t)got) >= 2u * 1024 * 1024) { since_flush = 0; f.flush(); }
+      vTaskDelay(1);   // the UI and the radio keep their share of the bus and the core
+    }
+    f.close();
+    heap_caps_free(buf);
+    http.end();
+    if (have < r.bytes) return;   // stopped or interrupted: the .part keeps what came
+  }
+  // Complete: check the header, then make it the region.
+  {
+    File t = SD.open(part, FILE_READ);
+    uint8_t h[PmTiles::kHeaderBytes];
+    const bool ok = t && t.read(h, sizeof h) == sizeof h && t.size() == r.bytes;
+    if (t) t.close();
+    PmTiles::Header hd{};
+    if (!ok || PmTiles::checkArchive(h, sizeof h, r.bytes, hd) != PmTiles::kCheckOk) {
+      SD.remove(part);
+      snprintf(s_dl.msg, sizeof s_dl.msg, "the file was damaged; downloading it again");
+      return;
+    }
+  }
+  SD.remove(txt);
+  SD.remove(fin);
+  if (!SD.rename(part, fin)) { snprintf(s_dl.msg, sizeof s_dl.msg, "could not finish on the card"); return; }
+  {
+    File t = SD.open(txt, FILE_WRITE);
+    if (t) { char line[256]; apex::formatRegion(r, line, sizeof line); t.print(line); t.print('\n'); t.close(); }
+  }
+  s_dl.installed = true;
+  snprintf(s_dl.msg, sizeof s_dl.msg, "%s installed", r.name);
+}
+
+static void apexDeleteRegion(const char* id) {
+  char p[112];
+  snprintf(p, sizeof p, "/MAPS/%s/region.txt", id); SD.remove(p);
+  snprintf(p, sizeof p, "/MAPS/%s/%s.pmtiles", id, id); SD.remove(p);
+  snprintf(p, sizeof p, "/MAPS/%s/%s.pmtiles.part", id, id); SD.remove(p);
+  snprintf(p, sizeof p, "/MAPS/%s", id); SD.rmdir(p);
+}
+
+static void apexWorker4Fn(void*) {
+  WiFiClient cl;
+  HTTPClient http;
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+    if (s_dl.req_del) { s_dl.req_del = false; apexDeleteRegion(s_dl.del_id); s_dl.req_stat = true; }
+    if (s_dl.req_stat) { s_dl.req_stat = false; apexSdStat4Worker(); }
+    if (s_dl.req_cat) {
+      s_dl.req_cat = false;
+      if (WiFi.status() == WL_CONNECTED) apexFetchCatalog(http, cl);
+      else s_ax_cat_err = -4;
+      s_ax_cat_done = true;
+    }
+    if (s_dl.req_dl) {
+      s_dl.req_dl = false;
+      s_dl.installed = false;
+      apexDlRun(http, cl);
+      if (s_dl.installed) apexSdStat4Worker();
+      s_dl.finished = true;
+    }
+  }
+}
+static bool apexWorker4Kick() {
+  if (!s_ax_worker4) {
+    xTaskCreatePinnedToCore(apexWorker4Fn, "apexmaps", 8192, nullptr, 1, &s_ax_worker4, 0);
+    if (!s_ax_worker4) return false;
+  }
+  xTaskNotifyGive(s_ax_worker4);
+  return true;
+}
+#endif
+
+static void apexSd4Request() {
+#if APEX_HW && CAP_MAP_PMTILES
+  if (s_sd4.busy) return;
+  s_sd4.busy = true;
+  s_dl.req_stat = true;
+  apexWorker4Kick();
+#endif
+}
+
+static bool apexBattery4Ok() {
+#if APEX_HW && CAP_BATTERY
+  const uint16_t mv = g_lv.task ? g_lv.task->getBattMilliVolts() : 0;
+  if (!mv) return true;
+  return batteryIsCharging(mv) || batteryPercentFromMv(mv) >= 20;
+#else
+  return true;
+#endif
+}
+
+// After a region was installed or deleted: the map reads the new set of files.
+static void apexMapsChanged() {
+#if CAP_MAP_PMTILES
+  resetPmTilesArchiveCache();
+#endif
+  if (s_map_canvas) { freeMapTiles(); renderMapTiles(); }
+}
+
+// Point the map at the card (Map options > "Tiles: microSD"), so it reads the regions and
+// any tile fetched while browsing lands on the card, never in the internal flash cache.
+static void apexMapUseSd4() {
+#if CAP_MICROSD && defined(MULTI_TRANSPORT_COMPANION)
+  if (s_tiles_from_sd || !mapSdStorageReady()) return;
+  const bool owned_elsewhere = tileBackendSwapRequested();
+  if (owned_elsewhere || !tileBackendSwapTryBegin()) { if (!owned_elsewhere) tileBackendSwapFinish(); return; }
+  touchPrefsSetTilesFromSd(true);
+  s_tiles_from_sd = true;
+  s_tile_fs = mapSdStorage();
+  s_tile_root[0] = '\0';
+  s_tiles_fs_ready = true;
+  if (!s_tile_fs_default) { s_tile_fs_default = mapSdStorage(); s_tile_root_default[0] = '\0'; }
+  freeMapTiles();
+  renderMapTiles();
+  tileBackendSwapFinish();
+#endif
+}
+
+// Supervisor (UI thread, ~1 s): joins home Wi-Fi when needed, runs the queue, pauses on a
+// low battery, keeps the screen on if asked, turns Wi-Fi back off if it turned it on.
+static void apexDlTick() {
+#if APEX_HW && CAP_MAP_PMTILES
+  const uint32_t now = millis();
+  ApexCfg& c = s_cfg_apex;
+  auto release_wifi = [&]() { if (s_dl.we_turned_wifi_on) { wifiRadioSwitch(false); s_dl.we_turned_wifi_on = false; } };
+  if (s_dl.installed && s_dl.finished) {}   // handled below
+  switch (s_dl.state) {
+    case AXD_IDLE: {
+      if (!s_c4.nq || s_c4.dl_paused || !c.map_srv[0] || !mapSdStorageMounted()) { release_wifi(); break; }
+      if ((int32_t)(now - s_dl.next_try_ms) < 0) break;
+      if (!apexBattery4Ok()) { snprintf(s_dl.msg, sizeof s_dl.msg, "paused: battery below 20%%, charge to resume"); s_dl.next_try_ms = now + 60000; break; }
+      if (WiFi.status() == WL_CONNECTED) {
+        s_dl.stop = false; s_dl.finished = false; s_dl.req_dl = true;
+        s_dl.state = AXD_RUN;
+        apexWorker4Kick();
+        break;
+      }
+      if (!c.map_ssid[0]) { snprintf(s_dl.msg, sizeof s_dl.msg, "waiting for Wi-Fi"); s_dl.next_try_ms = now + 10000; break; }
+      const int idx = touchPrefsFindWifiNet(c.map_ssid);
+      if (idx < 0) { snprintf(s_dl.msg, sizeof s_dl.msg, "waiting for Wi-Fi"); s_dl.next_try_ms = now + 10000; break; }
+      if (!wifiConfigGetRadioEnabled()) {
+        if (!wifiPrepareEnable()) { s_dl.next_try_ms = now + 60000; break; }
+        wifiRadioSwitch(true);
+        s_dl.we_turned_wifi_on = true;
+      }
+      touchPrefsConnectWifiNet(idx);
+      snprintf(s_dl.msg, sizeof s_dl.msg, "joining %s", c.map_ssid);
+      s_dl.wait_until_ms = now + 90000;
+      s_dl.state = AXD_WAIT_WIFI;
+      break;
+    }
+    case AXD_WAIT_WIFI:
+      if (WiFi.status() == WL_CONNECTED) { s_dl.state = AXD_IDLE; s_dl.next_try_ms = now; break; }
+      if ((int32_t)(now - s_dl.wait_until_ms) >= 0) {
+        snprintf(s_dl.msg, sizeof s_dl.msg, "Wi-Fi not in range, retrying in 10 min");
+        release_wifi();
+        s_dl.state = AXD_IDLE;
+        s_dl.next_try_ms = now + 600000;
+      }
+      break;
+    case AXD_RUN:
+      if (s_c4.dl_paused || !apexBattery4Ok()) s_dl.stop = true;
+      if (s_c4.keep_awake && g_lv.task) g_lv.task->noteUserInput();
+      if (s_dl.finished) {
+        s_dl.finished = false;
+        s_dl.state = AXD_IDLE;
+        if (s_dl.installed) {
+          s_dl.installed = false;
+          if (s_c4.nq) { memmove(&s_c4.q[0], &s_c4.q[1], sizeof(apex::Region) * (s_c4.nq - 1)); --s_c4.nq; }
+          apexCfg4Save();
+          apexMapUseSd4();
+          apexMapsChanged();
+          if (g_lv.task) g_lv.task->showAlert(s_dl.msg, 2000);
+          s_dl.next_try_ms = now + 1000;
+          if (!s_c4.nq) { release_wifi(); snprintf(s_dl.msg, sizeof s_dl.msg, "all downloads done"); }
+        } else {
+          s_dl.next_try_ms = now + (s_dl.stop ? 2000 : 30000);   // interrupted: try again shortly
+        }
+      }
+      break;
+  }
+#endif
+}
+
+static void apexQueueRegion(const apex::Region& r) {
+  for (int i = 0; i < s_c4.nq; ++i) if (!strcmp(s_c4.q[i].id, r.id)) return;
+  if (s_c4.nq >= kAxQMax) { if (g_lv.task) g_lv.task->showAlert("The download list is full (8)", 1800); return; }
+  s_c4.q[s_c4.nq++] = r;
+  s_c4.dl_paused = false;
+  apexCfg4Save();
+  s_dl.next_try_ms = millis();
+  s_dl.msg[0] = 0;
+}
+
+// ======================================================================
+// Map: several regions at once (PMTiles), area zoom cap, placeholders
+// ======================================================================
+#if CAP_MAP_PMTILES
+struct ApexPmSlot { uint32_t key = 0; uint32_t used = 0; PmTiles::DirCache cache; };
+static constexpr int kAxPmSlots = 6;
+static ApexPmSlot* s_ax_pm_slots = nullptr;   // PSRAM-free: the entries they hold are PSRAM
+static uint32_t s_ax_pm_clock = 0;
+
+static uint32_t apexHash(const char* s) { uint32_t h = 2166136261u; while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; } return h ? h : 1; }
+
+static PmTiles::DirCache& apexPmCache(const char* path) {
+  if (!s_ax_pm_slots) s_ax_pm_slots = new ApexPmSlot[kAxPmSlots];
+  const uint32_t key = apexHash(path);
+  ApexPmSlot* lru = &s_ax_pm_slots[0];
+  for (int i = 0; i < kAxPmSlots; ++i) {
+    ApexPmSlot& s = s_ax_pm_slots[i];
+    if (s.key == key) { s.used = ++s_ax_pm_clock; return s.cache; }
+    if (s.used < lru->used) lru = &s;
+  }
+  lru->cache.clear();
+  lru->key = key;
+  lru->used = ++s_ax_pm_clock;
+  return lru->cache;
+}
+
+static bool apexHeaderHasBounds(const PmTiles::Header& h) { return h.min_lon_e7 || h.max_lon_e7 || h.min_lat_e7 || h.max_lat_e7; }
+
+// Does the archive's box touch tile z/x/y?
+static bool apexTileInBounds(const PmTiles::Header& h, uint8_t z, int32_t x, int32_t y) {
+  if (!apexHeaderHasBounds(h)) return true;
+  const double n = (double)(1u << z);
+  const double lon_w = x / n * 360.0 - 180.0, lon_e = (x + 1) / n * 360.0 - 180.0;
+  const double lat_n = atan(sinh(M_PI * (1 - 2 * y / n))) * 180.0 / M_PI;
+  const double lat_s = atan(sinh(M_PI * (1 - 2 * (y + 1) / n))) * 180.0 / M_PI;
+  return lon_e >= h.min_lon_e7 / 1e7 && lon_w <= h.max_lon_e7 / 1e7 && lat_n >= h.min_lat_e7 / 1e7 && lat_s <= h.max_lat_e7 / 1e7;
+}
+
+// Archives that may hold z/x/y, the most detailed first (deepest zoom, then smallest box).
+static int apexPmCandidates(uint8_t z, int32_t x, int32_t y, int* out, int cap) {
+  if (!s_pmtiles_scanned) pmTilesScan();
+  int k = 0;
+  for (int i = 0; i < s_pmtiles_count && k < cap; ++i) {
+    const PmTiles::Header& h = s_pmtiles[i].header;
+    if (z < h.min_zoom || z > h.max_zoom || !apexTileInBounds(h, z, x, y)) continue;
+    out[k++] = i;
+  }
+  auto area = [](const PmTiles::Header& h) { return (double)(h.max_lon_e7 - h.min_lon_e7) * (double)(h.max_lat_e7 - h.min_lat_e7); };
+  for (int i = 1; i < k; ++i)
+    for (int j = i; j > 0; --j) {
+      const PmTiles::Header& a = s_pmtiles[out[j - 1]].header;
+      const PmTiles::Header& b = s_pmtiles[out[j]].header;
+      if (b.max_zoom > a.max_zoom || (b.max_zoom == a.max_zoom && area(b) < area(a))) { const int t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
+      else break;
+    }
+  return k;
+}
+
+static bool apexPmFind(uint8_t z, int32_t x, int32_t y, bool want_data, uint8_t** out, size_t* out_len) {
+  if (x < 0 || y < 0) return false;
+  int cand[kPmTilesMax];
+  const int k = apexPmCandidates(z, x, y, cand, kPmTilesMax);
+  for (int c = 0; c < k; ++c) {
+    const PmTilesArchive& a = s_pmtiles[cand[c]];
+    PmTilesCard::Archive* file = pmTilesOpenPath(a.path);
+    if (!file) continue;
+    uint64_t off = 0; uint32_t len = 0;
+    const PmTiles::Lookup r = PmTiles::locateTile(a.header, pmTilesFileRead, file, apexPmCache(a.path), z,
+                                                  (uint32_t)x, (uint32_t)y, off, len);
+    if (r != PmTiles::kFound) { PmTilesCard::close(file); continue; }
+    if (!want_data) { PmTilesCard::close(file); return true; }
+    static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    if (len < sizeof sig || len > 256u * 1024u) { PmTilesCard::close(file); continue; }
+    uint8_t* data = (uint8_t*)lvglPsramAlloc(len);
+    if (!data) { PmTilesCard::close(file); return false; }
+    const bool ok = PmTilesCard::read(file, off, data, len);
+    PmTilesCard::close(file);
+    if (!ok || memcmp(data, sig, sizeof sig)) { lvglPsramFree(data); continue; }
+    *out = data; *out_len = len;
+    return true;
+  }
+  return false;
+}
+static bool apexPmLoad(uint8_t z, int32_t x, int32_t y, uint8_t** out, size_t* out_len) { return apexPmFind(z, x, y, true, out, out_len); }
+static bool apexPmHas(uint8_t z, int32_t x, int32_t y) { return apexPmFind(z, x, y, false, nullptr, nullptr); }
+
+// The deepest zoom of any region whose box holds the point; 0 when none does.
+static uint8_t apexPmMaxZoomAt(double lat, double lon) {
+  if (!s_tiles_from_sd || s_tile_fs != mapSdStorage() || s_map_style != 0 || !mapSdStorageMounted()) return 0;
+  if (!s_pmtiles_scanned) pmTilesScan();
+  uint8_t z = 0;
+  const int32_t la = (int32_t)(lat * 1e7), lo = (int32_t)(lon * 1e7);
+  for (int i = 0; i < s_pmtiles_count; ++i) {
+    const PmTiles::Header& h = s_pmtiles[i].header;
+    if (apexHeaderHasBounds(h) && (la < h.min_lat_e7 || la > h.max_lat_e7 || lo < h.min_lon_e7 || lo > h.max_lon_e7)) continue;
+    if (h.max_zoom > z) z = h.max_zoom;
+  }
+  return z;
+}
+#else
+static bool apexPmLoad(uint8_t, int32_t, int32_t, uint8_t**, size_t*) { return false; }
+static bool apexPmHas(uint8_t, int32_t, int32_t) { return false; }
+static uint8_t apexPmMaxZoomAt(double, double) { return 0; }
+#endif
+
+#if defined(WADA_WEB)
+static uint8_t s_ax_sim_maxz = 0;   // simulator: the "installed" depth around Miami
+#endif
+
+// The deepest installed level at the map's centre, 0 = nothing installed there.
+static uint8_t apexAreaMaxZoom() {
+#if defined(WADA_WEB)
+  if (s_ax_sim_maxz) return s_ax_sim_maxz;
+#endif
+  return apexPmMaxZoomAt(s_map_center_lat, s_map_center_lon);
+}
+
+// Zoom levels the controls may use: everything up to the deepest installed level here.
+// With nothing installed here: every level (the map shows "Not downloaded" tiles).
+static uint32_t apexZoomLevels() {
+  if (s_c4.fetch_browse) return 0;   // browsing online: wadamesh's own rules
+  const uint8_t hi = apexAreaMaxZoom();
+  const uint8_t top = hi ? hi : k_map_zoom_max;
+  return ((1u << (top + 1)) - 1) & ~((1u << k_map_zoom_min) - 1);
+}
+
+// A missing tile: a dark slate square with a faint grid (no white, no checkerboard noise).
+static void apexPlaceholderTile(uint8_t* rgb565, size_t cap) {
+  if (!rgb565 || cap < 256u * 256u * sizeof(lv_color_t)) return;
+  lv_color_t* px = (lv_color_t*)rgb565;
+  const lv_color_t bg = lv_color_hex(0x1A222C), grid = lv_color_hex(0x263241), edge = lv_color_hex(0x2F3D4E);
+  for (int y = 0; y < 256; ++y)
+    for (int x = 0; x < 256; ++x)
+      px[y * 256 + x] = (x == 0 || y == 0) ? edge : ((x % 32 == 0 || y % 32 == 0) ? grid : bg);
+}
+
+// The small hint on the map and the "Download maps" button.
+static lv_obj_t* s_ax_map_hint = nullptr;
+static lv_obj_t* s_ax_map_btn = nullptr;
+static int s_ax_map_ph = 0;   // "not downloaded" tiles on screen at the last render
+static bool apexAnyMapsInstalled() {
+#if defined(WADA_WEB)
+  if (s_ax_sim_maxz) return true;
+#endif
+#if CAP_MAP_PMTILES
+  if (s_tiles_from_sd && mapSdStorageMounted()) {
+    if (!s_pmtiles_scanned) pmTilesScan();
+    if (s_pmtiles_count) return true;
+  }
+#endif
+  return s_ax_inst_n > 0;
+}
+static void apexDownloadMapsCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  openSettingsCategory(CAT_APEX_MAPS);
+}
+static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
+  s_ax_map_ph = n_placeholder;
+  if (!s_map_canvas) return;
+  if (s_ax_map_hint && (!lv_obj_is_valid(s_ax_map_hint) || lv_obj_get_parent(s_ax_map_hint) != s_map_canvas)) s_ax_map_hint = nullptr;
+  if (s_ax_map_btn && (!lv_obj_is_valid(s_ax_map_btn) || lv_obj_get_parent(s_ax_map_btn) != s_map_canvas)) s_ax_map_btn = nullptr;
+  if (!s_ax_map_hint) {
+    s_ax_map_hint = lv_label_create(s_map_canvas);
+    lv_obj_set_style_text_font(s_ax_map_hint, &g_font_12, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_ax_map_hint, lv_color_hex(0xE6EDF3), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ax_map_hint, lv_color_hex(0x0B1118), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_ax_map_hint, 200, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(s_ax_map_hint, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_ver(s_ax_map_hint, 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_ax_map_hint, 6, LV_PART_MAIN);
+    lv_obj_clear_flag(s_ax_map_hint, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_long_mode(s_ax_map_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(s_ax_map_hint, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+  }
+  const bool installed = apexAnyMapsInstalled();
+  const uint8_t hi = apexAreaMaxZoom();
+  const char* t = nullptr;
+  char b[64];
+  if (s_dl.state == AXD_RUN && s_dl.total) {
+    snprintf(b, sizeof b, "Downloading %s: %u%%", s_c4.nq ? s_c4.q[0].name : "map", (unsigned)(s_dl.have * 100 / s_dl.total));
+    t = b;
+  } else if (n_placeholder > 0 && installed) {
+    t = "Not downloaded here\nSettings > APEX > Offline maps";
+  } else if (hi && (s_map_zoom > hi || n_overzoom > 0)) {
+    t = "Max detail for this area";
+  }
+  if (t && !(n_placeholder > 0 && !installed)) {
+    lv_label_set_text(s_ax_map_hint, t);
+    lv_obj_set_width(s_ax_map_hint, LV_SIZE_CONTENT);
+    lv_obj_update_layout(s_ax_map_hint);
+    const lv_coord_t maxw = k_map_canvas_w - 64;   // clear of the right-hand buttons
+    if (lv_obj_get_width(s_ax_map_hint) > maxw) lv_obj_set_width(s_ax_map_hint, maxw);
+    lv_obj_align(s_ax_map_hint, LV_ALIGN_TOP_MID, -20, 34);
+    lv_obj_clear_flag(s_ax_map_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_ax_map_hint);
+  } else {
+    lv_obj_add_flag(s_ax_map_hint, LV_OBJ_FLAG_HIDDEN);
+  }
+  // Nothing installed at all: one clear way forward.
+  if (!installed && !s_c4.fetch_browse) {
+    if (!s_ax_map_btn) {
+      s_ax_map_btn = lv_btn_create(s_map_canvas);
+      styleButton(s_ax_map_btn);
+      lv_obj_set_style_bg_color(s_ax_map_btn, lv_color_hex(0x0E7490), LV_PART_MAIN);
+      lv_obj_add_event_cb(s_ax_map_btn, apexDownloadMapsCb, LV_EVENT_CLICKED, nullptr);
+      lv_obj_t* l = lv_label_create(s_ax_map_btn);
+      lv_label_set_text(l, LV_SYMBOL_DOWNLOAD "  Download maps");
+      lv_obj_set_style_text_font(l, &g_font_14, LV_PART_MAIN);
+      lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+      lv_obj_center(l);
+      lv_obj_set_size(s_ax_map_btn, 190, 40);
+    }
+    lv_obj_align(s_ax_map_btn, LV_ALIGN_CENTER, 0, -6);
+    lv_obj_clear_flag(s_ax_map_btn, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_ax_map_btn);
+    if (s_map_status_lbl) lv_obj_add_flag(s_map_status_lbl, LV_OBJ_FLAG_HIDDEN);
+  } else if (s_ax_map_btn) {
+    lv_obj_add_flag(s_ax_map_btn, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
+// The map's bottom line: say what the gaps are, never "Wi-Fi off".
+static bool apexMapInfoTail(char* tail, size_t cap) {
+  if (s_dl.state == AXD_RUN && s_dl.total) {
+    snprintf(tail, cap, "\xe2\x86\x93 map %u%%", (unsigned)(s_dl.have * 100 / s_dl.total));
+    return true;
+  }
+  if (!s_c4.fetch_browse && s_ax_map_ph > 0) { snprintf(tail, cap, "not downloaded"); return true; }
+  return false;
+}
+
+static const char* apexMapNoTilesText4() {
+  return "No offline map here.\n\nSettings > APEX > Offline maps";
+}
+
+// ======================================================================
+// Settings > APEX > Storage
+// ======================================================================
+static lv_obj_t* s_ax4_sd_lbl = nullptr;
+static uint32_t s_ax4_sd_shown_gen = 0;
+
+static const char* kApexNoCard4 =
+    "APEX Mesh OS keeps maps and message history on a microSD card. Use one FAT32 card "
+    "(SanDisk Ultra or Industrial, 16-32 GB), formatted as ONE volume with SD Card Formatter.";
+
+static void apexSd4Text(char* b, size_t cap) {
+  const ApexSd4& s = s_sd4;
+  if (!s.valid) { snprintf(b, cap, "Reading the card..."); return; }
+  if (!s.present) { snprintf(b, cap, "No SD card.\n%s", kApexNoCard4); return; }
+  char card[16], vol[16], fre[16], mp[16], hb[16];
+  apexFmtBytes(card, sizeof card, s.card);
+  apexFmtBytes(vol, sizeof vol, s.total);
+  apexFmtBytes(fre, sizeof fre, apexSdFree());
+  apexFmtBytes(mp, sizeof mp, s.maps_bytes);
+  apexFmtBytes(hb, sizeof hb, s.hist_bytes);
+  char cl[24];
+  if (s.cluster >= 1024) snprintf(cl, sizeof cl, "%u KB", (unsigned)(s.cluster / 1024));
+  else if (s.cluster) snprintf(cl, sizeof cl, "%u bytes", (unsigned)s.cluster);
+  else snprintf(cl, sizeof cl, "unknown");
+  const char* fsn = s.fs_type == 3 ? "FAT32" : s.fs_type == 4 ? "exFAT" : s.fs_type == 2 ? "FAT16" : s.fs_type == 1 ? "FAT12" : "unknown";
+  int n = snprintf(b, cap, "Card size: %s\nUsable volume: %s (%s%s)\nFree: %s\nCluster: %s\nOffline maps: %s in %d region%s\nHistory: %s in %lu files",
+                   card, vol, fsn, s.fs_type == 3 ? ", OK" : s.fs_type == 4 ? ", works" : "", fre, cl, mp, (int)s_ax_inst_n,
+                   s_ax_inst_n == 1 ? "" : "s", hb, (unsigned long)s.hist_files);
+  if (s.layout_read && s.layout.nparts > 1 && n > 0 && (size_t)n < cap) {
+    n += snprintf(b + n, cap - n, "\nPartitions:");
+    for (int i = 0; i < s.layout.nparts && (size_t)n < cap; ++i) {
+      const auto& p = s.layout.parts[i];
+      char ps[16]; apexFmtBytes(ps, sizeof ps, p.sectors * 512ull);
+      n += snprintf(b + n, cap - n, "  %d) %s %s%s", i + 1, apex::sdlayout::typeName(p.type), ps, i == s.layout.mounted ? " (used)" : "");
+    }
+  }
+}
+static bool apexSdWastes() { return s_sd4.valid && s_sd4.present && apex::sdlayout::wastesSpace(s_sd4.card, s_sd4.total); }
+
+static void apexStorage4RefreshCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  s_sd4.valid = false;
+  apexSd4Request();
+}
+static void apexOpenMaps4Cb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  openSettingsCategory(CAT_APEX_MAPS);
+}
+
+static void apexBuildStorageSettings() {
+  if (!s_sd4.valid) apexSd4Request();
+  if (apexSdWastes()) {
+    lv_obj_t* w = setCard("Card not fully usable");
+    setNote(w, "This card has more space than the T-Deck can use (old partitions). Format the whole card "
+               "FAT32 with SD Card Formatter on a PC (sdcard.org, \"Overwrite format\"), then put it back.", SET_TONE_WARN);
+  } else if (s_sd4.valid && s_sd4.present && s_sd4.layout.scheme == apex::sdlayout::kGpt) {
+    lv_obj_t* w = setCard("Card layout");
+    setNote(w, "This card uses GPT partitions, which the T-Deck cannot read. Format it FAT32 with SD Card Formatter on a PC.", SET_TONE_WARN);
+  }
+  lv_obj_t* c = setCard("microSD card");
+  s_ax4_sd_lbl = setNote(c, "");
+  char b[600]; apexSd4Text(b, sizeof b);
+  lv_label_set_text(s_ax4_sd_lbl, b);
+  s_ax4_sd_shown_gen = s_ax_inst_gen;
+  setActionRow(c, UI_ICON_REFRESH_CW, "Check the card again", nullptr, apexStorage4RefreshCb);
+  lv_obj_t* c2 = setCard("What the card holds");
+  setNote(c2, "Offline maps: /MAPS/<region>/<region>.pmtiles, one file per region.\n"
+              "Message history and data: /meshcomod (Settings > Chats > Storage).\n"
+              "Best card: SanDisk Ultra or Industrial, 16 or 32 GB, FAT32, one volume.");
+  setActionRow(c2, UI_ICON_MAP, "Offline maps", nullptr, apexOpenMaps4Cb);
+}
+
+// ======================================================================
+// Settings > APEX > Offline maps
+// ======================================================================
+static lv_obj_t* s_ax4_dl_lbl = nullptr;
+static lv_obj_t* s_ax4_srv_ta = nullptr;
+static lv_obj_t* s_ax4_ssid_ta = nullptr;
+static lv_obj_t* s_ax4_pwd_ta = nullptr;
+static lv_obj_t* s_ax4_picker = nullptr;
+static int s_ax4_pick_level = -1;            // -1 = around me
+static bool s_ax4_cat_wait = false;
+static int s_ax4_pending = -1;               // catalog index awaiting confirm
+static uint32_t s_ax4_page_gen = 0;
+
+static int apexInstalledIndex(const char* id) {
+  for (int i = 0; i < s_ax_inst_n; ++i) if (!strcmp(s_ax_inst[i].id, id)) return i;
+  return -1;
+}
+static bool apexQueued(const char* id) {
+  for (int i = 0; i < s_c4.nq; ++i) if (!strcmp(s_c4.q[i].id, id)) return true;
+  return false;
+}
+// Bytes the queue still needs on the card (minus the head's part already there).
+static uint64_t apexQueueNeed() {
+  uint64_t n = 0;
+  for (int i = 0; i < s_c4.nq; ++i) n += apex::regionOnCard(s_c4.q[i].bytes, s_sd4.cluster);
+  if (s_c4.nq && s_dl.total == s_c4.q[0].bytes) n -= LV_MIN(n, (uint64_t)s_dl.have);
+  return n;
+}
+
+static void apexDl4Text(char* b, size_t cap) {
+  if (!s_c4.nq) { snprintf(b, cap, "%s", s_dl.msg[0] ? s_dl.msg : "No download in progress."); return; }
+  const apex::Region& r = s_c4.q[0];
+  const uint64_t have = s_dl.total == r.bytes ? s_dl.have : 0;
+  const unsigned pct = r.bytes ? (unsigned)(have * 100 / r.bytes) : 0;
+  char h[16], t[16], left[24] = "", rate[24] = "";
+  apexFmtBytes(h, sizeof h, have);
+  apexFmtBytes(t, sizeof t, r.bytes);
+  if (s_dl.state == AXD_RUN && s_dl.run_start_ms) {
+    const uint32_t el = (millis() - s_dl.run_start_ms) / 1000;
+    const uint64_t done = have > s_dl.run_start_have ? have - s_dl.run_start_have : 0;
+    const uint32_t s = apex::secondsLeft(done, r.bytes - s_dl.run_start_have, el);
+    if (s >= 3600) snprintf(left, sizeof left, ", %luh %02lum left", (unsigned long)(s / 3600), (unsigned long)(s % 3600 / 60));
+    else if (s >= 60) snprintf(left, sizeof left, ", %lu min left", (unsigned long)((s + 59) / 60));
+    else if (s) snprintf(left, sizeof left, ", %lu s left", (unsigned long)s);
+    if (el) snprintf(rate, sizeof rate, " at %.1f MB/s", done / (double)el / 1048576.0);
+  }
+  const char* st = s_c4.dl_paused ? "paused" : s_dl.state == AXD_RUN ? "downloading" : s_dl.state == AXD_WAIT_WIFI ? "joining Wi-Fi" : "waiting";
+  int n = snprintf(b, cap, "%s: %u%%\n%s of %s%s%s\n%s%s%s", r.name, pct, h, t, rate, left, st,
+                   s_dl.msg[0] && strcmp(s_dl.msg, st) ? " - " : "", s_dl.msg[0] && strcmp(s_dl.msg, st) ? s_dl.msg : "");
+  if (s_c4.nq > 1 && n > 0 && (size_t)n < cap) snprintf(b + n, cap - n, "\nThen: %d more region%s", s_c4.nq - 1, s_c4.nq > 2 ? "s" : "");
+}
+
+static void apexMapsPageRebuild() {
+  if (getActiveTab() == SETTINGS_TAB_INDEX) openSettingsCategory(CAT_APEX_MAPS);
+}
+
+static void apexSrv4SaveCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (s_ax4_srv_ta && lv_obj_is_valid(s_ax4_srv_ta)) {
+    snprintf(s_cfg_apex.map_srv, sizeof s_cfg_apex.map_srv, "%s", lv_textarea_get_text(s_ax4_srv_ta));
+    apexCfgSave();
+    if (g_lv.task) g_lv.task->showAlert("Map server saved", 1200);
+  }
+}
+static void apexWifi4SaveCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (!s_ax4_ssid_ta || !lv_obj_is_valid(s_ax4_ssid_ta)) return;
+  kbMirrorSyncToReal();
+  const char* ssid = lv_textarea_get_text(s_ax4_ssid_ta);
+  const char* pwd = (s_ax4_pwd_ta && lv_obj_is_valid(s_ax4_pwd_ta)) ? lv_textarea_get_text(s_ax4_pwd_ta) : "";
+  if (!ssid || !ssid[0]) return;
+#if APEX_HW
+  touchPrefsSaveWifiNet(ssid, pwd, false);
+#endif
+  snprintf(s_cfg_apex.map_ssid, sizeof s_cfg_apex.map_ssid, "%s", ssid);
+  apexCfgSave();
+  if (g_lv.task) g_lv.task->showAlert("Home Wi-Fi saved", 1200);
+}
+
+static void apexCatalogRequest() {
+#if APEX_HW && CAP_MAP_PMTILES
+  if (!s_cfg_apex.map_srv[0]) { if (g_lv.task) g_lv.task->showAlert("Set the map server first", 1800); return; }
+  if (WiFi.status() != WL_CONNECTED) { if (g_lv.task) g_lv.task->showAlert("Connect to Wi-Fi first", 1800); return; }
+  if (!s_ax_cat) s_ax_cat = (apex::Region*)psAlloc(sizeof(apex::Region) * kAxCatMax);
+  s_ax_cat_done = false;
+  s_dl.req_cat = true;
+  s_ax4_cat_wait = true;
+  apexWorker4Kick();
+  if (g_lv.task) g_lv.task->showAlert("Asking the map server...", 1200);
+#endif
+}
+static void apexCheckServer4Cb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  apexSrv4SaveCb(e);
+  apexCatalogRequest();
+}
+
+static void apexFetchBrowseCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
+  s_c4.fetch_browse = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+  apexCfg4Save();
+  if (s_c4.fetch_browse) apexMapUseSd4();   // what it fetches goes to the card
+  if (s_map_canvas) { freeMapTiles(); renderMapTiles(); }
+}
+static void apexKeepAwakeCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
+  s_c4.keep_awake = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+  apexCfg4Save();
+}
+static void apexDlPauseCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  s_c4.dl_paused = !s_c4.dl_paused;
+  if (s_c4.dl_paused) s_dl.stop = true;
+  s_dl.next_try_ms = millis();
+  apexCfg4Save();
+  apexMapsPageRebuild();
+}
+static void apexDlCancelDo() {
+  if (!s_c4.nq) return;
+  s_dl.stop = true;
+#if APEX_HW && CAP_MAP_PMTILES
+  if (s_dl.state != AXD_RUN) { snprintf(s_dl.del_id, sizeof s_dl.del_id, "%s", s_c4.q[0].id); if (apexInstalledIndex(s_c4.q[0].id) < 0) { s_dl.req_del = true; apexWorker4Kick(); } }
+#endif
+  memmove(&s_c4.q[0], &s_c4.q[1], sizeof(apex::Region) * (s_c4.nq - 1));
+  --s_c4.nq;
+  s_dl.total = s_dl.have = 0;
+  apexCfg4Save();
+  apexMapsPageRebuild();
+}
+static void apexDlCancelCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  showConfirm("Cancel this download? What came so far stays on the card until it is removed.", "Cancel it", apexDlCancelDo);
+}
+
+static int s_ax4_del_idx = -1;
+static void apexDeleteDo() {
+  if (s_ax4_del_idx < 0 || s_ax4_del_idx >= s_ax_inst_n) return;
+#if CAP_MAP_PMTILES
+  resetPmTilesArchiveCache();   // nothing holds the file while it goes
+#endif
+#if APEX_HW && CAP_MAP_PMTILES
+  snprintf(s_dl.del_id, sizeof s_dl.del_id, "%s", s_ax_inst[s_ax4_del_idx].id);
+  s_dl.req_del = true;
+  apexWorker4Kick();
+#endif
+  if (g_lv.task) g_lv.task->showAlert("Removing it from the card...", 1500);
+  s_ax4_del_idx = -1;
+}
+static void apexInstalledRowCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  const int i = (int)(intptr_t)lv_event_get_user_data(e);
+  if (i < 0 || i >= s_ax_inst_n) return;
+  s_ax4_del_idx = i;
+  static char m[200];
+  char sz[16]; apexFmtBytes(sz, sizeof sz, s_ax_inst_size[i]);
+  snprintf(m, sizeof m, "%s\n%s, zoom %u-%u, built %s\n\nDelete it from the card?", s_ax_inst[i].name, sz,
+           s_ax_inst[i].zmin, s_ax_inst[i].zmax, s_ax_inst[i].built);
+  showConfirm(m, "Delete", apexDeleteDo);
+}
+// Update: queue every installed region the server has a newer build of.
+static void apexUpdateAllCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (!s_ax_cat_n) { apexCatalogRequest(); return; }
+  int k = 0;
+  for (int i = 0; i < s_ax_inst_n; ++i)
+    for (int j = 0; j < s_ax_cat_n; ++j)
+      if (!strcmp(s_ax_cat[j].id, s_ax_inst[i].id) && (strcmp(s_ax_cat[j].built, s_ax_inst[i].built) || s_ax_cat[j].bytes != s_ax_inst[i].bytes)) {
+        apexQueueRegion(s_ax_cat[j]);
+        ++k;
+      }
+  if (g_lv.task) g_lv.task->showAlert(k ? "Updates queued" : "All maps are up to date", 1600);
+  if (k) apexMapsPageRebuild();
+}
+
+// ---- region picker (sub-page) ----
+static void apexPickerClose() {
+  if (s_ax4_picker) popupClose(&s_ax4_picker);
+  settingsSubPageClose(apexPickerClose);
+}
+static void apexQueuePendingDo() {
+  if (s_ax4_pending < 0 || s_ax4_pending >= s_ax_cat_n) return;
+  apexQueueRegion(s_ax_cat[s_ax4_pending]);
+  s_ax4_pending = -1;
+  apexPickerClose();
+  if (g_lv.task) g_lv.task->showAlert("Download queued", 1400);
+  apexMapsPageRebuild();
+}
+// Size vs free space; blocks a region that does not fit and says what would.
+static bool apexCheckFits(const apex::Region& r, char* msg, size_t cap) {
+  const uint64_t need = apex::regionOnCard(r.bytes, s_sd4.cluster);
+  const uint64_t fre = apexSdFree();
+  const uint64_t queued = apexQueueNeed();
+  char n1[16], n2[16], cl[16];
+  apexFmtBytes(n1, sizeof n1, need);
+  apexFmtBytes(n2, sizeof n2, fre > queued ? fre - queued : 0);
+  if (s_sd4.cluster >= 1024) snprintf(cl, sizeof cl, "%u KB", (unsigned)(s_sd4.cluster / 1024)); else snprintf(cl, sizeof cl, "unknown");
+  if (!s_sd4.valid || !s_sd4.present) { snprintf(msg, cap, "No SD card: put one in first."); return false; }
+  if (!apex::fits(need + queued, fre, s_sd4.total)) {
+    snprintf(msg, cap, "Not enough space for %s: it needs %s on this card, %s free.\n\nTry a smaller level (%s).", r.name, n1, n2,
+             r.level == apex::kLevelCountry ? "State" : r.level == apex::kLevelState ? "County or City" : "City");
+    return false;
+  }
+  snprintf(msg, cap, "Download %s?\n\n%lu tiles, zoom %u-%u\n%s on this card (%s clusters), %s free.", r.name, (unsigned long)r.tiles,
+           r.zmin, r.zmax, n1, cl, n2);
+  return true;
+}
+static void apexPickRowCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  const int i = (int)(intptr_t)lv_event_get_user_data(e);
+  if (i < 0 || i >= s_ax_cat_n) return;
+  static char m[260];
+  s_ax4_pending = i;
+  if (apexCheckFits(s_ax_cat[i], m, sizeof m)) showConfirm(m, "Download", apexQueuePendingDo);
+  else showConfirm(m, nullptr, nullptr);
+}
+static void apexPickerOpen(int level) {
+  apexPickerClose();
+  s_ax4_pick_level = level;
+  static const char* titles[] = {"City (15 mi)", "County", "State", "Country"};
+  s_ax4_picker = settingsSubPageOpen(level < 0 ? "Around me" : titles[level], apexPickerClose);
+  const lv_coord_t sw = lv_disp_get_hor_res(nullptr);
+  lv_obj_t* list = lv_obj_create(s_ax4_picker);
+  lv_obj_remove_style_all(list);
+  lv_obj_set_size(list, sw - 12, lv_obj_get_height(s_ax4_picker) - 12);
+  lv_obj_set_pos(list, 6, 6);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(list, 5, LV_PART_MAIN);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  if (level >= 0) {
+    lv_obj_t* h = lv_label_create(list);
+    lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(h, sw - 20);
+    lv_label_set_text(h, apex::levelHelp((apex::Level)level));
+    lv_obj_set_style_text_font(h, &g_font_12, LV_PART_MAIN);
+    lv_obj_set_style_text_color(h, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
+  }
+  int idx[kAxCatMax];
+  int k = 0;
+  if (level < 0) {
+    double la = s_map_center_lat, lo = s_map_center_lon;
+    if (g_lv.task && g_lv.task->getGpsFix()) { la = g_lv.task->getNodeLat(); lo = g_lv.task->getNodeLon(); }
+    k = apex::aroundMe(s_ax_cat, s_ax_cat_n, la, lo, idx, kAxCatMax);
+  } else {
+    for (int i = 0; i < s_ax_cat_n; ++i) if (s_ax_cat[i].level == level) idx[k++] = i;
+  }
+  if (!k) {
+    lv_obj_t* l = lv_label_create(list);
+    lv_label_set_text(l, s_ax_cat_n ? "Nothing on the server for this yet." : "Tap Check server first.");
+    lv_obj_set_style_text_color(l, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
+  }
+  const uint64_t fre = apexSdFree();
+  for (int c = 0; c < k; ++c) {
+    const apex::Region& r = s_ax_cat[idx[c]];
+    lv_obj_t* row = lv_btn_create(list);
+    lv_obj_set_size(row, sw - 20, SC(42));
+    styleButton(row);
+    lv_obj_set_style_pad_ver(row, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(row, 6, LV_PART_MAIN);
+    lv_obj_add_event_cb(row, apexPickRowCb, LV_EVENT_CLICKED, (void*)(intptr_t)idx[c]);
+    const uint64_t need = apex::regionOnCard(r.bytes, s_sd4.cluster);
+    const bool fits = apex::fits(need + apexQueueNeed(), fre, s_sd4.total);
+    const int inst = apexInstalledIndex(r.id);
+    char sz[16]; apexFmtBytes(sz, sizeof sz, need);
+    char sub[80];
+    snprintf(sub, sizeof sub, "%s%s  z%u-%u  %s%s", level < 0 ? apex::levelName(r.level) : "", level < 0 ? "  " : "", r.zmin, r.zmax, sz,
+             inst >= 0 ? "  installed" : apexQueued(r.id) ? "  queued" : !fits ? "  too big" : "");
+    lv_obj_t* n = lv_label_create(row);
+    lv_label_set_text(n, r.name);
+    lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(n, sw - 40);
+    lv_obj_set_style_text_font(n, &g_font_14, LV_PART_MAIN);
+    lv_obj_align(n, LV_ALIGN_TOP_LEFT, 4, 2);
+    lv_obj_t* s = lv_label_create(row);
+    lv_label_set_text(s, sub);
+    lv_obj_set_style_text_font(s, &g_font_12, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s, lv_color_hex(!fits && inst < 0 ? 0xE5534B : COLOR_SUB), LV_PART_MAIN);
+    lv_obj_align(s, LV_ALIGN_BOTTOM_LEFT, 4, -2);
+  }
+  lv_obj_move_foreground(s_ax4_picker);
+}
+static void apexPickLevelCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  const int lv = (int)(intptr_t)lv_event_get_user_data(e) - 1;
+  if (!s_ax_cat_n) { apexCatalogRequest(); s_ax4_pick_level = lv; return; }
+  apexPickerOpen(lv);
+}
+
+static void apexBuildMapsSettings() {
+  if (!s_sd4.valid) apexSd4Request();
+  s_ax4_page_gen = s_ax_inst_gen;
+  // Downloads
+  if (s_c4.nq || s_dl.msg[0]) {
+    lv_obj_t* c = setCard("Download");
+    s_ax4_dl_lbl = setNote(c, "");
+    char b[300]; apexDl4Text(b, sizeof b);
+    lv_label_set_text(s_ax4_dl_lbl, b);
+    if (s_c4.nq) {
+      setActionRow(c, s_c4.dl_paused ? UI_ICON_REFRESH_CW : UI_ICON_TIMER, s_c4.dl_paused ? "Resume" : "Pause", nullptr, apexDlPauseCb, nullptr, SET_NORMAL, false);
+      setActionRow(c, UI_ICON_X, "Cancel this download", nullptr, apexDlCancelCb, nullptr, SET_DANGER, false);
+      setSwitchRow(c, "Keep the screen on", "While a region downloads. Downloads pause below 20% battery unless charging, and resume by themselves.",
+                   s_c4.keep_awake, apexKeepAwakeCb);
+    }
+  } else {
+    s_ax4_dl_lbl = nullptr;
+  }
+  // Installed
+  {
+    lv_obj_t* c = setCard("On this card");
+    if (!s_ax_inst_n) {
+      setNote(c, s_sd4.valid && !s_sd4.present ? "No SD card." : "No offline maps yet. Add a region below.");
+    } else {
+      for (int i = 0; i < s_ax_inst_n; ++i) {
+        char v[48], sz[16];
+        apexFmtBytes(sz, sizeof sz, s_ax_inst_size[i]);
+        snprintf(v, sizeof v, "%s  %s", sz, s_ax_inst[i].built);
+        setActionRowRaw(c, UI_ICON_MAP, s_ax_inst[i].name, v, apexInstalledRowCb, (void*)(intptr_t)i, SET_NORMAL, false);
+      }
+      setActionRow(c, UI_ICON_REFRESH_CW, "Update", "newer builds from the server", apexUpdateAllCb, nullptr, SET_NORMAL, false);
+      setNote(c, "Tap a region to delete it.");
+    }
+  }
+  // Add
+  {
+    lv_obj_t* c = setCard("Add a region");
+    char fre[16]; apexFmtBytes(fre, sizeof fre, apexSdFree());
+    char v[40]; snprintf(v, sizeof v, "%s free", s_sd4.present ? fre : "no card");
+    setActionRow(c, UI_ICON_MAP_PIN, "Around me", v, apexPickLevelCb, (void*)(intptr_t)0);
+    setActionRow(c, UI_ICON_HOUSE, "City", "15 mi, z8-17", apexPickLevelCb, (void*)(intptr_t)1);
+    setActionRow(c, UI_ICON_MAP, "County", "z8-16", apexPickLevelCb, (void*)(intptr_t)2);
+    setActionRow(c, UI_ICON_COMPASS, "State", "z5-13", apexPickLevelCb, (void*)(intptr_t)3);
+    setActionRow(c, UI_ICON_GLOBE, "Country", "z3-10", apexPickLevelCb, (void*)(intptr_t)4);
+    setNote(c, "City: house level. County: street level. State: towns and main roads (add a county or city for street detail). "
+               "Country: overview. Regions can overlap; the map uses the most detailed one.");
+  }
+  // Browsing
+  {
+    lv_obj_t* c = setCard("While browsing");
+    setSwitchRow(c, "Fetch missing tiles while browsing",
+                 "Off: the map uses only what is on the SD card, never the network. On: with Wi-Fi, tiles you look at that are "
+                 "missing come from the map server and are saved on the card.", s_c4.fetch_browse, apexFetchBrowseCb);
+  }
+  // Server + Wi-Fi
+  {
+    lv_obj_t* c = setCard("APEX map server");
+    s_ax4_srv_ta = setField(c, "Server address (host:port)", nullptr, 63);
+    taSetPlaceholder(s_ax4_srv_ta, "maps.example.org or 192.168.x.x:8097");
+    lv_textarea_set_text(s_ax4_srv_ta, s_cfg_apex.map_srv);
+    setButton(c, UI_ICON_REFRESH_CW, "Check server", apexCheckServer4Cb, nullptr, SET_PRIMARY);
+    char st[64];
+    snprintf(st, sizeof st, s_ax_cat_n ? "%d regions on the server" : "Not checked yet", (int)s_ax_cat_n);
+    setNote(c, st);
+  }
+  {
+    lv_obj_t* c = setCard("Home Wi-Fi for downloads");
+    s_ax4_ssid_ta = setField(c, "Network name (SSID)", nullptr, 32);
+    lv_textarea_set_text(s_ax4_ssid_ta, s_cfg_apex.map_ssid);
+    s_ax4_pwd_ta = setField(c, "Password", nullptr, 63);
+    lv_textarea_set_password_mode(s_ax4_pwd_ta, true);
+    setButton(c, UI_ICON_WIFI, "Save home Wi-Fi", apexWifi4SaveCb, nullptr);
+    setNote(c, "Downloads join this network by themselves and turn Wi-Fi off again afterwards if it was off.");
+  }
+  {
+    lv_obj_t* c = setCard("Copy from a PC instead");
+    setNote(c, "Copy <region>.pmtiles from the map server's page to the card as /MAPS/<region>/<region>.pmtiles "
+               "(one folder per region, named like the file).");
+  }
+}
+
+// ======================================================================
+// Settings > Clock: time source, DST, quick fix
+// ======================================================================
+static lv_obj_t* s_ax4_time_lbl = nullptr;
+static lv_obj_t* s_ax4_adj_lbl = nullptr;
+static void apexTimeText(char* b, size_t cap) {
+  const time_t now = (time_t)the_mesh.getRTCClock()->getCurrentTime();
+  struct tm l; localtime_r(&now, &l);
+  char tb[40]; strftime(tb, sizeof tb, "%a %d %b %H:%M %Z", &l);
+  const uint8_t src = g_apex_time_src;
+  const char* sn = src == APEX_TS_GPS ? "GPS" : src == APEX_TS_WIFI ? "Wi-Fi (internet time)" : src == APEX_TS_MANUAL ? "set by hand"
+                 : src == APEX_TS_PHONE ? "phone app" : "clock chip (not synced since start)";
+  char ago[24] = "";
+  if (src != APEX_TS_NONE && g_apex_time_src_ms) {
+    const uint32_t m = (millis() - g_apex_time_src_ms) / 60000;
+    if (m < 1) snprintf(ago, sizeof ago, ", just now");
+    else if (m < 120) snprintf(ago, sizeof ago, ", %lu min ago", (unsigned long)m);
+    else snprintf(ago, sizeof ago, ", %lu h ago", (unsigned long)(m / 60));
+  }
+  snprintf(b, cap, "Now: %s\nTime source: %s%s\nThe clock sets itself from Wi-Fi when online and from GPS off-grid.", tb, sn, ago);
+}
+static void apexAdjLabelRefresh() {
+  if (!s_ax4_adj_lbl || !lv_obj_is_valid(s_ax4_adj_lbl)) return;
+  char b[8]; const int a = apexTzAdjust();
+  if (a) snprintf(b, sizeof b, "%+d h", a); else snprintf(b, sizeof b, "0 h");
+  lv_label_set_text(s_ax4_adj_lbl, b);
+}
+static void apexTimeRefreshLabels() {
+  if (s_ax4_time_lbl && lv_obj_is_valid(s_ax4_time_lbl)) { char b[200]; apexTimeText(b, sizeof b); lv_label_set_text(s_ax4_time_lbl, b); }
+  apexAdjLabelRefresh();
+}
+static void apexDstCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  const int i = setChoiceIndex(e);
+  if (i < 0 || i > 2) return;
+  apexTzSetDstMode((uint8_t)i);
+  setChoicePick(lv_obj_get_parent(lv_event_get_current_target(e)), i);
+  applyTimeOffsetNow();
+  apexTimeRefreshLabels();
+}
+static void apexAdjStep(int d) {
+  apexTzSetAdjust(apexTzAdjust() + d);
+  applyTimeOffsetNow();
+  apexTimeRefreshLabels();
+}
+static void apexAdjMinusCb(lv_event_t* e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) apexAdjStep(-1); }
+static void apexAdjPlusCb(lv_event_t* e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) apexAdjStep(+1); }
+
+static void apexClockRows() {
+  lv_obj_t* c = setCard("Clock");
+  s_ax4_time_lbl = setNote(c, "");
+  static const char* const dst_opts[] = {"Auto", "On", "Off"};
+  setChoiceRow(c, "Daylight saving time", "Auto follows the zone's rules (US: 2nd Sunday of March to 1st Sunday of November).",
+               dst_opts, 3, apexTzDstMode(), apexDstCb);
+  s_ax4_adj_lbl = setStepperRow(c, "Quick fix", "Clock an hour off? One tap here.", "-1 h", "+1 h", apexAdjMinusCb, apexAdjPlusCb, nullptr, nullptr);
+  apexTimeRefreshLabels();
+}
+
+// A zone from GPS, once, when nobody chose one (public builds; the wizard asks too).
+static void apexTzAutoTick() {
+  static uint32_t last = 0;
+  if (millis() - last < 15000) return;
+  last = millis();
+  if (apexTzConfirmed() || !g_lv.task || !g_lv.task->getGpsFix()) return;
+  const double la = g_lv.task->getNodeLat(), lo = g_lv.task->getNodeLon();
+  if (la == 0.0 && lo == 0.0) return;
+  bool exact = false;
+  const uint8_t z = ApexTime::suggest(la, lo, &exact);
+  apexTzSetConfirmed(true);
+  if (!exact || z == touchPrefsGetTimezone()) return;
+  touchPrefsSetTimezone(z);
+  applyTimeOffsetNow();
+  char m[80]; snprintf(m, sizeof m, "Time zone set from GPS: %s (Settings > Clock)", TimeZones::label(z));
+  g_lv.task->showAlert(m, 2600);
+}
+
+// ======================================================================
+// First-boot wizard: "Time and zone" (step 3) and "Offline maps" (step 4)
+// ======================================================================
+static lv_obj_t* setupBtn(const char* txt, lv_event_cb_t cb, bool primary, lv_coord_t x, lv_coord_t y, lv_coord_t w);
+static int setupHeader(const char* title, const char* blurb, const char* step_tag);
+static void setupShowStep(int step);
+
+static int s_ax_wz_zone = -1;          // picked zone id
+static int s_ax_wz_sub = 0;            // maps step: 0 Wi-Fi, 1 region
+static int s_ax_wz_region = -1;        // picked catalog index
+static lv_obj_t* s_ax_wz_list = nullptr;
+static lv_obj_t* s_ax_wz_ssid = nullptr;
+static lv_obj_t* s_ax_wz_pwd = nullptr;
+static lv_obj_t* s_ax_wz_time_ta = nullptr;
+static lv_obj_t* s_ax_wz_status = nullptr;
+
+static lv_obj_t* apexWzList(lv_coord_t y, lv_coord_t h) {
+  const lv_coord_t sw = lv_disp_get_hor_res(nullptr);
+  lv_obj_t* l = lv_obj_create(s_setup_root);
+  lv_obj_remove_style_all(l);
+  lv_obj_set_size(l, sw - 24, h);
+  lv_obj_set_pos(l, 12, y);
+  lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(l, 4, LV_PART_MAIN);
+  lv_obj_set_scroll_dir(l, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(l, LV_SCROLLBAR_MODE_AUTO);
+  return l;
+}
+static lv_obj_t* apexWzRow(lv_obj_t* list, const char* text, const char* sub, bool sel, lv_event_cb_t cb, int ud) {
+  const lv_coord_t rw = lv_disp_get_hor_res(nullptr) - 24 - 12;
+  lv_obj_t* r = lv_btn_create(list);
+  lv_obj_set_size(r, rw, sub ? 40 : 30);
+  styleButton(r);
+  lv_obj_set_style_pad_ver(r, 2, LV_PART_MAIN);
+  lv_obj_set_style_pad_hor(r, 4, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(r, lv_color_hex(sel ? COLOR_STATUS_OK : COLOR_CONTROL), LV_PART_MAIN);
+  lv_obj_set_style_text_color(r, lv_color_hex(sel ? COLOR_ON_STATUS_OK : COLOR_TEXT), LV_PART_MAIN);
+  lv_obj_add_event_cb(r, cb, LV_EVENT_CLICKED, (void*)(intptr_t)ud);
+  lv_obj_t* l = lv_label_create(r);
+  lv_label_set_text(l, text);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+  lv_obj_set_width(l, rw - 16);
+  lv_obj_set_style_text_font(l, &g_font_14, LV_PART_MAIN);
+  lv_obj_align(l, sub ? LV_ALIGN_TOP_LEFT : LV_ALIGN_LEFT_MID, 6, sub ? 1 : 0);
+  if (sub) {
+    lv_obj_t* s = lv_label_create(r);
+    lv_label_set_text(s, sub);
+    lv_obj_set_style_text_font(s, &g_font_12, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s, lv_color_hex(sel ? COLOR_ON_STATUS_OK : COLOR_SUB), LV_PART_MAIN);
+    lv_obj_align(s, LV_ALIGN_BOTTOM_LEFT, 6, -1);
+  }
+  return r;
+}
+
+// ---- step 3: time and zone ----
+static bool apexClockValid() {
+  return the_mesh.getRTCClock()->getCurrentTime() > ClockFloorRTC::MIN_VALID_EPOCH + 86400;
+}
+static void apexWzZoneCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  s_ax_wz_zone = (int)(intptr_t)lv_event_get_user_data(e);
+  touchPrefsSetTimezone((uint8_t)s_ax_wz_zone);
+  applyTimeOffsetNow();
+  setupShowStep(3);
+}
+static void apexWzTimeNextCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (s_ax_wz_time_ta && lv_obj_is_valid(s_ax_wz_time_ta)) {
+    kbMirrorSyncToReal();
+    int Y = 0, Mo = 0, D = 0, h = 0, mi = 0;
+    const char* t = lv_textarea_get_text(s_ax_wz_time_ta);
+    if (t && t[0]) {
+      if (sscanf(t, "%d-%d-%d %d:%d", &Y, &Mo, &D, &h, &mi) != 5 || Y < 2024 || Y > 2099 || Mo < 1 || Mo > 12 || D < 1 || D > 31 || h > 23 || mi > 59) {
+        if (g_lv.task) g_lv.task->showAlert("Use YYYY-MM-DD HH:MM", 1600);
+        return;
+      }
+      struct tm v = {}; v.tm_year = Y - 1900; v.tm_mon = Mo - 1; v.tm_mday = D; v.tm_hour = h; v.tm_min = mi; v.tm_isdst = -1;
+      const time_t tt = mktime(&v);
+      if (tt > (time_t)ClockFloorRTC::MIN_VALID_EPOCH) {
+        the_mesh.getRTCClock()->setCurrentTime((uint32_t)tt);
+        apexNoteTimeSource(APEX_TS_MANUAL, millis());
+      }
+    }
+  }
+  apexTzSetConfirmed(true);
+  s_ax_wz_sub = 0;
+  setupShowStep(4);
+}
+
+static void apexWzTimeStep(lv_coord_t sw, lv_coord_t btn_y) {
+  int y = setupHeader("Time and zone", "Your clock and chat times use this zone. Daylight saving switches by itself.", "Step 3 of 5");
+  // Suggested from GPS, else the current one.
+  int sugg = -1;
+  {
+    double la = 0, lo = 0;
+    if (g_lv.task && g_lv.task->getGpsFix()) { la = g_lv.task->getNodeLat(); lo = g_lv.task->getNodeLon(); }
+#if defined(WADA_WEB)
+    else { la = s_map_center_lat; lo = s_map_center_lon; }   // the simulator has no GPS: its demo position
+#endif
+    bool exact = false;
+    const uint8_t z = (la || lo) ? ApexTime::suggest(la, lo, &exact) : 0;
+    if (exact) sugg = z;
+  }
+  const int cur = s_ax_wz_zone >= 0 ? s_ax_wz_zone : (sugg >= 0 ? sugg : (int)touchPrefsGetTimezone());
+  if (s_ax_wz_zone < 0) { s_ax_wz_zone = cur; touchPrefsSetTimezone((uint8_t)cur); applyTimeOffsetNow(); }
+  const bool need_time = !apexClockValid();
+  const lv_coord_t list_h = btn_y - (y + 4) - (need_time ? 44 : 22);
+  s_ax_wz_list = apexWzList(y + 4, list_h);
+  lv_obj_t* cur_row = nullptr;
+  if (sugg >= 0) {
+    char t[64]; snprintf(t, sizeof t, "%s  (from GPS)", TimeZones::label(sugg));
+    lv_obj_t* r = apexWzRow(s_ax_wz_list, t, nullptr, cur == sugg, apexWzZoneCb, sugg);
+    if (cur == sugg) cur_row = r;
+  }
+  for (int i = 0; i < TimeZones::COUNT; ++i) {
+    const int id = TimeZones::idAt(i);
+    if (id == TimeZones::CUSTOM || id == sugg) continue;
+    lv_obj_t* r = apexWzRow(s_ax_wz_list, TimeZones::label(id), nullptr, id == cur, apexWzZoneCb, id);
+    if (id == cur) cur_row = r;
+  }
+  if (cur_row) lv_obj_scroll_to_view(cur_row, LV_ANIM_OFF);
+  lv_obj_t* now = lv_label_create(s_setup_root);
+  lv_obj_set_style_text_font(now, &g_font_12, LV_PART_MAIN);
+  lv_obj_set_style_text_color(now, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
+  lv_obj_set_pos(now, 12, y + 4 + list_h + 3);
+  if (need_time) {
+    lv_label_set_text(now, "No Wi-Fi or GPS time yet. Set it:");
+    s_ax_wz_time_ta = lv_textarea_create(s_setup_root);
+    lv_obj_set_size(s_ax_wz_time_ta, 150, 30);
+    lv_obj_set_pos(s_ax_wz_time_ta, sw - 12 - 150, y + 4 + list_h + 2);
+    lv_textarea_set_one_line(s_ax_wz_time_ta, true);
+    taSetPlaceholder(s_ax_wz_time_ta, "2026-12-13 23:25");
+    lv_textarea_set_max_length(s_ax_wz_time_ta, 16);
+    attachSettingsTaEvents(s_ax_wz_time_ta);
+  } else {
+    s_ax_wz_time_ta = nullptr;
+    const time_t t = (time_t)the_mesh.getRTCClock()->getCurrentTime();
+    struct tm l; localtime_r(&t, &l);
+    char b[64]; strftime(b, sizeof b, "Now: %a %d %b %H:%M %Z", &l);
+    lv_label_set_text(now, b);
+  }
+  setupBtn("Back", [](lv_event_t* e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) setupShowStep(2); }, false, 12, btn_y, 72);
+  setupBtn("Next", apexWzTimeNextCb, true, sw - 12 - 120, btn_y, 120);
+}
+
+// ---- step 4: offline maps ----
+static void apexWzLaterCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  setupShowStep(kApexSetupLast);
+}
+static void apexWzScanCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  g_set_modal.wifi_ssid_ta = s_ax_wz_ssid;   // the scan list writes the picked network here
+  g_set_modal.wifi_pwd_ta = s_ax_wz_pwd;
+  wifiScanStartCb(e);
+}
+static void apexWzConnectCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  kbMirrorSyncToReal();
+  const char* ssid = s_ax_wz_ssid ? lv_textarea_get_text(s_ax_wz_ssid) : "";
+  const char* pwd = s_ax_wz_pwd ? lv_textarea_get_text(s_ax_wz_pwd) : "";
+  if (!ssid || !ssid[0]) { if (g_lv.task) g_lv.task->showAlert("Pick or type a network", 1400); return; }
+#if APEX_HW
+  const int idx = touchPrefsSaveWifiNet(ssid, pwd, true);
+  snprintf(s_cfg_apex.map_ssid, sizeof s_cfg_apex.map_ssid, "%s", ssid);
+  apexCfgSave();
+  if (!wifiConfigGetRadioEnabled()) { if (!wifiPrepareEnable()) return; wifiRadioSwitch(true); }
+  if (idx >= 0) touchPrefsConnectWifiNet(idx);
+#endif
+  if (s_ax_wz_status) lv_label_set_text(s_ax_wz_status, "Connecting...");
+}
+static void apexWzNextCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (s_ax_wz_sub == 0) {
+#if APEX_HW
+    if (WiFi.status() != WL_CONNECTED) { if (g_lv.task) g_lv.task->showAlert("Not connected yet (or tap Later)", 1600); return; }
+#endif
+    s_ax_wz_sub = 1;
+    s_ax_wz_region = -1;
+    if (!s_ax_cat_n) apexCatalogRequest();
+    setupShowStep(4);
+    return;
+  }
+  if (s_ax_wz_region >= 0 && s_ax_wz_region < s_ax_cat_n) {
+    char m[260];
+    if (!apexCheckFits(s_ax_cat[s_ax_wz_region], m, sizeof m)) { showConfirm(m, nullptr, nullptr); return; }
+    apexQueueRegion(s_ax_cat[s_ax_wz_region]);
+    if (g_lv.task) g_lv.task->showAlert("Downloading in the background", 1800);
+  }
+  setupShowStep(kApexSetupLast);
+}
+static void apexWzRegionCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  s_ax_wz_region = (int)(intptr_t)lv_event_get_user_data(e);
+  setupShowStep(4);
+}
+static void apexWzBackCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (s_ax_wz_sub == 1) { s_ax_wz_sub = 0; setupShowStep(4); return; }
+  setupShowStep(3);
+}
+
+static void apexWzMapsStep(lv_coord_t sw, lv_coord_t btn_y) {
+  if (s_ax_wz_sub == 0) {
+    int y = setupHeader("Offline maps", "Maps are downloaded once to the SD card and then work with no internet. Join Wi-Fi to pick an area now.", "Step 4 of 5");
+    s_ax_wz_ssid = lv_textarea_create(s_setup_root);
+    lv_obj_set_size(s_ax_wz_ssid, sw - 24 - 78, 34);
+    lv_obj_set_pos(s_ax_wz_ssid, 12, y + 4);
+    lv_textarea_set_one_line(s_ax_wz_ssid, true);
+    taSetPlaceholder(s_ax_wz_ssid, "Wi-Fi network");
+    lv_textarea_set_max_length(s_ax_wz_ssid, 32);
+    if (s_cfg_apex.map_ssid[0]) lv_textarea_set_text(s_ax_wz_ssid, s_cfg_apex.map_ssid);
+    attachSettingsTaEvents(s_ax_wz_ssid);
+    setupBtn("Scan", apexWzScanCb, false, sw - 12 - 72, y + 2, 72);
+    s_ax_wz_pwd = lv_textarea_create(s_setup_root);
+    lv_obj_set_size(s_ax_wz_pwd, sw - 24 - 78, 34);
+    lv_obj_set_pos(s_ax_wz_pwd, 12, y + 44);
+    lv_textarea_set_one_line(s_ax_wz_pwd, true);
+    lv_textarea_set_password_mode(s_ax_wz_pwd, true);
+    taSetPlaceholder(s_ax_wz_pwd, "Password");
+    lv_textarea_set_max_length(s_ax_wz_pwd, 63);
+    attachSettingsTaEvents(s_ax_wz_pwd);
+    setupBtn("Join", apexWzConnectCb, false, sw - 12 - 72, y + 42, 72);
+    s_ax_wz_status = lv_label_create(s_setup_root);
+    lv_obj_set_style_text_font(s_ax_wz_status, &g_font_12, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_ax_wz_status, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
+    lv_obj_set_pos(s_ax_wz_status, 12, y + 84);
+#if APEX_HW
+    lv_label_set_text(s_ax_wz_status, WiFi.status() == WL_CONNECTED ? "Connected." : "Not connected.");
+#else
+    lv_label_set_text(s_ax_wz_status, "Connected.");
+#endif
+    setupBtn("Back", apexWzBackCb, false, 12, btn_y, 72);
+    setupBtn("Later", apexWzLaterCb, false, 12 + 72 + 8, btn_y, 80);
+    setupBtn("Next", apexWzNextCb, true, sw - 12 - 100, btn_y, 100);
+    return;
+  }
+  // Region choice: what is around me first, with its size against the free space.
+  int y = setupHeader("Choose an area", nullptr, "Step 4 of 5");
+  char fre[16]; apexFmtBytes(fre, sizeof fre, apexSdFree());
+  lv_obj_t* info = lv_label_create(s_setup_root);
+  lv_obj_set_style_text_font(info, &g_font_12, LV_PART_MAIN);
+  lv_obj_set_style_text_color(info, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
+  lv_obj_set_pos(info, 12, y);
+  char ib[96];
+  if (!s_sd4.present) snprintf(ib, sizeof ib, "No SD card: put one in, or tap Later.");
+  else if (s_ax4_cat_wait && !s_ax_cat_done) snprintf(ib, sizeof ib, "Asking the map server...");
+  else if (!s_ax_cat_n) snprintf(ib, sizeof ib, s_cfg_apex.map_srv[0] ? "The map server did not answer. Later works too." : "No map server set: Settings > APEX > Offline maps.");
+  else snprintf(ib, sizeof ib, "Free on the card: %s. Larger areas take longer.", fre);
+  lv_label_set_text(info, ib);
+  s_ax_wz_list = apexWzList(y + 18, btn_y - (y + 18) - 6);
+  double la = s_map_center_lat, lo = s_map_center_lon;
+  if (g_lv.task && g_lv.task->getGpsFix()) { la = g_lv.task->getNodeLat(); lo = g_lv.task->getNodeLon(); }
+  int idx[kAxCatMax];
+  int k = (la || lo) ? apex::aroundMe(s_ax_cat, s_ax_cat_n, la, lo, idx, kAxCatMax) : 0;
+  bool shown[kAxCatMax] = {};
+  for (int c = 0; c < k; ++c) shown[idx[c]] = true;
+  for (int lv = apex::kLevelCity; lv <= apex::kLevelCountry; ++lv)   // then everything else by level
+    for (int i = 0; i < s_ax_cat_n && k < kAxCatMax; ++i)
+      if (!shown[i] && s_ax_cat[i].level == lv) { idx[k++] = i; shown[i] = true; }
+  for (int c = 0; c < k; ++c) {
+    const apex::Region& r = s_ax_cat[idx[c]];
+    const uint64_t need = apex::regionOnCard(r.bytes, s_sd4.cluster);
+    char sz[16]; apexFmtBytes(sz, sizeof sz, need);
+    char sub[64];
+    snprintf(sub, sizeof sub, "%s  z%u-%u  %s%s", apex::levelName(r.level), r.zmin, r.zmax, sz,
+             apex::fits(need, apexSdFree(), s_sd4.total) ? "" : "  too big");
+    apexWzRow(s_ax_wz_list, r.name, sub, idx[c] == s_ax_wz_region, apexWzRegionCb, idx[c]);
+  }
+  setupBtn("Back", apexWzBackCb, false, 12, btn_y, 72);
+  setupBtn("Later", apexWzLaterCb, false, 12 + 72 + 8, btn_y, 80);
+  setupBtn(s_ax_wz_region >= 0 ? "Download" : "Skip", apexWzNextCb, true, sw - 12 - 110, btn_y, 110);
+}
+
+static bool apexSetupStep(int step, lv_coord_t sw, lv_coord_t sh, lv_coord_t btn_y) {
+  (void)sh;
+  s_ax_wz_list = nullptr; s_ax_wz_ssid = nullptr; s_ax_wz_pwd = nullptr; s_ax_wz_time_ta = nullptr; s_ax_wz_status = nullptr;
+  if (step == 3) { apexWzTimeStep(sw, btn_y); return true; }
+  if (step == 4) { apexWzMapsStep(sw, btn_y); return true; }
+  return false;
+}
+
+// ======================================================================
+// Simulator (screenshots): APEX_SIM_PAGE = storage4 | maps4 | picker | wizard-time |
+// wizard-maps | wizard-area | map-max | map-missing | screensaver
+// ======================================================================
+#if defined(WADA_WEB)
+static void apexSim4Seed() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  if (!s_ax_cat) s_ax_cat = (apex::Region*)psAlloc(sizeof(apex::Region) * kAxCatMax);
+  static const char* cat[] = {
+    "fl-fort-lauderdale-city|city|Fort Lauderdale, FL (15 mi)|-80.39,25.904,-79.904,26.339|8|17|45210|131000000|2026-12-14",
+    "fl-miami-city|city|Miami, FL (15 mi)|-80.437,25.556,-79.955,25.991|8|17|41583|122300000|2026-12-14",
+    "fl-boca-raton-city|city|Boca Raton, FL (15 mi)|-80.34,26.152,-79.854,26.586|8|17|38120|108400000|2026-12-14",
+    "fl-broward-county|county|Broward County, FL|-80.88,25.957,-80.031,26.335|8|16|16256|68600000|2026-12-14",
+    "fl-miami-dade-county|county|Miami-Dade County, FL|-80.874,25.137,-80.118,25.979|8|16|28917|121900000|2026-12-14",
+    "fl-palm-beach-county|county|Palm Beach County, FL|-80.886,26.32,-80.031,26.971|8|16|29111|122700000|2026-12-14",
+    "florida-state|state|Florida (state)|-87.64,24.39,-79.97,31.0|5|13|15740|173700000|2026-12-14",
+    "usa-country|country|USA (country overview)|-124.85,24.4,-66.88,49.4|3|10|20591|182900000|2026-12-14",
+  };
+  int n = 0;
+  for (const char* l : cat) if (apex::parseRegion(l, s_ax_cat[n])) ++n;
+  s_ax_cat_n = n;
+  s_ax_cat_done = true;
+  apex::parseRegion(cat[6], s_ax_inst[0]); s_ax_inst_size[0] = 173746089ull;
+  apex::parseRegion(cat[3], s_ax_inst[1]); s_ax_inst_size[1] = 68570112ull;
+  s_ax_inst_n = 2;
+  ApexSd4& sd = s_sd4;
+  sd.present = true; sd.valid = true;
+  const char* pg = getenv("APEX_SIM_PAGE");
+  if (pg && !strcmp(pg, "storage4")) {   // a card that held a Raspberry Pi system
+    sd.card = 15931539456ull; sd.total = 528482304ull; sd.used = 250000000ull; sd.free = 278482304ull; sd.cluster = 4096; sd.fs_type = 3;
+    sd.layout.scheme = apex::sdlayout::kMbr; sd.layout.nparts = 2; sd.layout.mounted = 0;
+    sd.layout.parts[0].type = 0x0C; sd.layout.parts[0].sectors = 1048576; sd.layout.parts[0].fs = apex::sdlayout::kFat32;
+    sd.layout.parts[1].type = 0x83; sd.layout.parts[1].sectors = 30064640;
+    sd.layout_read = true;
+    s_ax_inst_n = 0;
+  } else {
+    sd.card = 15931539456ull; sd.total = 15923150848ull; sd.used = 1490000000ull; sd.free = 14433150848ull; sd.cluster = 32768; sd.fs_type = 3;
+  }
+  sd.maps_bytes = s_ax_inst_n ? 173746089ull + 68570112ull : 0;
+  sd.hist_files = 14; sd.hist_bytes = 2300000;
+  if (pg && (!strcmp(pg, "maps4") || !strcmp(pg, "map-dl"))) {   // a download in progress
+    s_c4.nq = 2; s_c4.q[0] = s_ax_cat[0]; s_c4.q[1] = s_ax_cat[1];
+    s_dl.state = AXD_RUN; s_dl.total = s_c4.q[0].bytes; s_dl.have = 59400000ull; s_dl.run_start_have = 0;
+    s_dl.run_start_ms = millis() > 52000 ? millis() - 52000 : 1;
+    snprintf(s_dl.msg, sizeof s_dl.msg, "downloading");
+  }
+  snprintf(s_cfg_apex.map_srv, sizeof s_cfg_apex.map_srv, "192.168.x.x:8097");
+  snprintf(s_cfg_apex.map_ssid, sizeof s_cfg_apex.map_ssid, "HomeWiFi");
+}
+static void apexSim4Tick() {
+  static uint32_t t0 = millis();
+  static bool opened = false;
+  const char* pg = getenv("APEX_SIM_PAGE");
+  if (!pg) return;
+  if (s_dl.state == AXD_RUN && s_dl.total && s_dl.have < s_dl.total) s_dl.have += 1100000;   // the demo download moves
+  if (opened || millis() - t0 < 4200) return;
+  opened = true;
+  apexSim4Seed();
+  if (!strcmp(pg, "storage4")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_STORAGE); }
+  else if (!strcmp(pg, "maps4")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); }
+  else if (!strcmp(pg, "picker")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); s_map_center_lat = 26.12; s_map_center_lon = -80.14; apexPickerOpen(-1); }
+  else if (!strcmp(pg, "clock")) { closeAppDrawer(); openSettingsCategory(CAT_CLOCK); }
+#if CAP_SCREENSAVER
+  else if (!strcmp(pg, "screensaver")) { closeAppDrawer(); ssaverRequestPreview(); }
+#endif
+  else if (!strncmp(pg, "wizard-", 7)) {
+    closeAppDrawer();
+    s_map_center_lat = 26.12; s_map_center_lon = -80.14;
+    setupWizardOpen();
+    if (!strcmp(pg, "wizard-time")) setupShowStep(3);
+    else if (!strcmp(pg, "wizard-maps")) { s_ax_wz_sub = 0; setupShowStep(4); }
+    else { s_ax_wz_sub = 1; s_ax_wz_region = 0; setupShowStep(4); }
+  } else if (!strncmp(pg, "map-", 4)) {
+    s_ax_sim_maxz = 16;
+    closeAppDrawer();
+    if (const char* ts = getenv("APEX_SIM_TILES")) touchPrefsSetTileServer(ts);
+    if (!strcmp(pg, "map-max")) { openMapAtCoords(25.7740, -80.1910); s_map_zoom = 17; }
+    else if (!strcmp(pg, "map-missing")) { openMapAtCoords(25.79, -80.332); s_map_zoom = 15; }
+    else if (!strcmp(pg, "map-dl")) { openMapAtCoords(25.7740, -80.1910); s_map_zoom = 15; }
+    else if (!strcmp(pg, "map-none")) { s_ax_sim_maxz = 0; s_ax_inst_n = 0; openMapAtCoords(25.7740, -80.1910); }
+    s_map_location_valid = false;
+    freeMapTiles(); renderMapTiles(); renderMapMarkers(); refreshMapInfoLabel();
+  }
+}
+#endif
+
+// ======================================================================
+// Tick + init
+// ======================================================================
+static void apexV04Tick() {
+#if defined(WADA_WEB)
+  apexSim4Tick();
+#endif
+  apexDlTick();
+  apexTzAutoTick();
+  if (s_ax4_dl_lbl && lv_obj_is_valid(s_ax4_dl_lbl)) { char b[300]; apexDl4Text(b, sizeof b); lv_label_set_text(s_ax4_dl_lbl, b); }
+  else s_ax4_dl_lbl = nullptr;
+  if (s_ax4_sd_lbl && lv_obj_is_valid(s_ax4_sd_lbl)) {
+    char b[600]; apexSd4Text(b, sizeof b); lv_label_set_text(s_ax4_sd_lbl, b);
+    if (s_ax4_sd_shown_gen != s_ax_inst_gen && apexSdWastes()) { s_ax4_sd_shown_gen = s_ax_inst_gen; openSettingsCategory(CAT_APEX_STORAGE); }
+  } else s_ax4_sd_lbl = nullptr;
+  if (s_ax4_time_lbl && lv_obj_is_valid(s_ax4_time_lbl)) { static uint32_t lt = 0; if (millis() - lt > 5000) { lt = millis(); apexTimeRefreshLabels(); } }
+  else s_ax4_time_lbl = nullptr;
+  // The installed list changed (download done, delete done): the open page shows it.
+  if (s_ax4_page_gen != s_ax_inst_gen && s_ax4_srv_ta && lv_obj_is_valid(s_ax4_srv_ta) && !anyPopupOpen()) {
+    s_ax4_page_gen = s_ax_inst_gen;
+    apexMapsChanged();
+    apexMapsPageRebuild();
+  }
+  // The catalog arrived while a level was asked for: open it (or refresh the wizard).
+  if (s_ax4_cat_wait && s_ax_cat_done) {
+    s_ax4_cat_wait = false;
+    if (s_setup_root && s_setup_step == 4) setupShowStep(4);
+    else if (s_ax4_pick_level >= -1 && s_ax_cat_n && s_ax4_srv_ta && lv_obj_is_valid(s_ax4_srv_ta)) apexPickerOpen(s_ax4_pick_level);
+    else if (!s_ax_cat_n && g_lv.task) g_lv.task->showAlert("The map server did not answer", 1800);
+    apexMapsPageRebuild();
+  }
+  // The wizard's Wi-Fi line follows the connection.
+#if APEX_HW
+  if (s_setup_root && s_setup_step == 4 && s_ax_wz_sub == 0 && s_ax_wz_status && lv_obj_is_valid(s_ax_wz_status))
+    lv_label_set_text(s_ax_wz_status, WiFi.status() == WL_CONNECTED ? "Connected. Tap Next." : "Not connected.");
+#endif
+  // Once, a few seconds after boot: the card, and the map source.
+  static bool told = false;
+  static uint32_t t0 = millis();
+  if (!told && millis() - t0 > 6000 && !s_setup_root && !anyPopupOpen()) {
+    told = true;
+#if APEX_HW
+    if (!mapSdStorageMounted()) showConfirm(kApexNoCard4, "OK", nullptr);
+    else { apexMapUseSd4(); apexSd4Request(); }
+#endif
+  }
+}
+
+static void apexV04Init() {
+  apexCfg4Load();
+#if defined(APEX_TZ_DEFAULT_ID)
+  // This build's zone (e.g. US Eastern), once: replaces the old European default on a device
+  // updated from 0.3, and marks the zone as chosen so GPS does not second-guess it.
+  if (!apexTzConfirmed()) {
+    if (touchPrefsGetTimezone() == 0) touchPrefsSetTimezone((uint8_t)APEX_TZ_DEFAULT_ID);
+    apexTzSetConfirmed(true);
+  }
+#endif
+  char tz[64];
+  touchPrefsBuildLocalTz(tz, sizeof tz);
+  setenv("TZ", tz, 1);
+  tzset();
+}

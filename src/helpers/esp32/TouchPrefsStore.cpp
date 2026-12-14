@@ -1,6 +1,9 @@
 #include "TouchPrefsStore.h"
 #include "TouchPrefsSchema.h"
 #include "../TimeZones.h"     // the picker's zones and their POSIX TZ strings (#699)
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+#include "../ApexTime.h"      // APEX: DST Auto/On/Off + quick fix on top of the zone
+#endif
 #include "GpsBaudPrefs.h"
 
 #if defined(ESP32)
@@ -141,6 +144,11 @@ static void cfgSetDefaults(TouchCfg& c) {
   c.sig_probe_en  = DEFAULT_SIG_PROBE_EN;
   c.sig_poll_min  = DEFAULT_SIG_POLL_MIN;
   c.tz_zone       = 0;          // 0 = Europe (CET/CEST) — preserves prior behaviour
+#if defined(APEX_TZ_DEFAULT_ID)
+  c.tz_zone       = APEX_TZ_DEFAULT_ID;   // APEX: the build's zone (APEX_TZ at build time)
+#elif defined(APEX_EXTRAS) && APEX_EXTRAS
+  c.tz_zone       = 2;          // APEX public build: UTC until the wizard or a GPS fix sets it
+#endif
   c.hide_node_name = 0;         // default: show the device name
   c.map_night     = 0;          // default: normal (light) tiles
   c.map_zoom      = 0;          // 0 = unset -> auto-snap on first map open
@@ -884,7 +892,48 @@ void touchPrefsBuildLocalTz(char* out, int out_cap) {
   if (!s_begun) touchPrefsBegin();
   (void)touchPrefsGetTimezone();   // resolves the one-time migration sentinel first
   TimeZones::buildFromStored(s_cfg.tz_zone, s_cfg.time_offs, out, out_cap);
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  const uint8_t mode = apexTzDstMode();
+  const int adj = apexTzAdjust();
+  if (mode != ApexTime::kDstAuto || adj != 0) {
+    char base[64];
+    snprintf(base, sizeof base, "%s", out);
+    ApexTime::compose(base, (ApexTime::DstMode)mode, adj, out, (size_t)out_cap);
+  }
+#endif
 }
+
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+// APEX time prefs ("apex" namespace, beside the other APEX keys). Cached: the TZ is built
+// often (every SNTP kick, every zone change) and NVS reads are not free.
+static int8_t s_apex_tz_dst = -1, s_apex_tz_adj = 0, s_apex_tz_ok = 0;
+static void apexTzLoad() {
+  if (s_apex_tz_dst >= 0) return;
+  s_apex_tz_dst = 0;
+  Preferences p;
+  if (!p.begin("apex", true)) return;
+  s_apex_tz_dst = (int8_t)p.getUChar("tz_dst", 0);
+  s_apex_tz_adj = p.getChar("tz_adj", 0);
+  s_apex_tz_ok  = (int8_t)p.getUChar("tz_ok", 0);
+  p.end();
+  if (s_apex_tz_dst > 2) s_apex_tz_dst = 0;
+  if (s_apex_tz_adj < -3 || s_apex_tz_adj > 3) s_apex_tz_adj = 0;
+}
+static void apexTzSave() {
+  Preferences p;
+  if (!p.begin("apex", false)) return;
+  p.putUChar("tz_dst", (uint8_t)s_apex_tz_dst);
+  p.putChar("tz_adj", s_apex_tz_adj);
+  p.putUChar("tz_ok", (uint8_t)s_apex_tz_ok);
+  p.end();
+}
+uint8_t apexTzDstMode() { apexTzLoad(); return (uint8_t)s_apex_tz_dst; }
+void apexTzSetDstMode(uint8_t m) { apexTzLoad(); s_apex_tz_dst = m > 2 ? 0 : (int8_t)m; apexTzSave(); }
+int apexTzAdjust() { apexTzLoad(); return s_apex_tz_adj; }
+void apexTzSetAdjust(int h) { apexTzLoad(); s_apex_tz_adj = (int8_t)(h < -3 ? -3 : h > 3 ? 3 : h); apexTzSave(); }
+bool apexTzConfirmed() { apexTzLoad(); return s_apex_tz_ok != 0; }
+void apexTzSetConfirmed(bool on) { apexTzLoad(); s_apex_tz_ok = on ? 1 : 0; apexTzSave(); }
+#endif
 
 uint32_t touchPrefsGetLockTextColor() {
   if (!s_begun) touchPrefsBegin();

@@ -21,6 +21,9 @@
 // deviation (2026-09-02 battery pass): the reset line is parked LOW — not
 // asserted — while the GPS is stopped; see the comment in the constructor.
 
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+#include "ApexTimeSource.h"
+#endif
 #include <helpers/sensors/MicroNMEALocationProvider.h>   // GPS_EN/GPS_RESET macros, LocationProvider
 #include <MicroNMEA.h>
 #include <RTClib.h>
@@ -449,6 +452,9 @@ public:
         // _time_sync_needed set so we retry once a real date lands.
         if (_clock != NULL && nmea.getYear() >= 2020) {
           _clock->setCurrentTime(getTimestamp());
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+          apexNoteTimeSource(APEX_TS_GPS, millis());
+#endif
           _time_sync_needed = false;
           _last_time_sync = millis();
         }

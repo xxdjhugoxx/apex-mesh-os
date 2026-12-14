@@ -17,12 +17,17 @@ Based on MeshCore (MIT) and wadamesh (GPL-3.0).
 - **Privacy guards**: lock / warning badges on chats, a "Public: anyone can read" pill, a one-time warning before
   the first send on a public or #hashtag channel, and a QR to share a private channel.
 - **Nodes view**: who is online, route, battery of repeaters.
-- **Offline maps** on the microSD card, synced automatically over home Wi-Fi from an APEX map server you run
-  yourself (OpenStreetMap data rendered on your own PC), or copied from a PC.
+- **Offline-first maps** on the microSD card, by region: City (15 mi, street to house level), County, State,
+  Country. One file per region, downloaded over Wi-Fi from an APEX map server you run yourself (OpenStreetMap data
+  rendered on your own PC), resumable, with size vs free space shown first. Nothing streams while you browse; the
+  zoom stops at the most detailed level installed, and areas you have not downloaded say so instead of going white.
 - **Team tracking**: shares your GPS position only on a **private** team channel (Public is blocked) in the
   MeshCore TEAM `#TEL`/`#CAP` text format, which MeshCore Open TAK and its ATAK plugin display. Team members appear
   on the T-Deck map with name, fix age, distance and direction.
-- **Storage page**: SD card present, FAT32 check, size, free space, maps and history usage.
+- **Storage page**: card size vs usable volume (warns about old partitions), FAT32 check, real cluster size,
+  free space, maps and history usage.
+- **Time that is right**: time zones with automatic daylight saving (POSIX rules), time from Wi-Fi or GPS,
+  a DST Auto/On/Off switch and a one-tap +/- 1 hour fix; the first-boot wizard suggests the zone from GPS.
 - Everything from wadamesh: chat, channels, contacts, map, repeater admin, signal tools, Wi-Fi/BLE companion
   (the MeshCore phone app connects at the same time), keyboard, trackball navigation.
 - **No phone-home**: no update checks, no app store, no telemetry, no upstream services. Updates are flashed over USB.
@@ -33,10 +38,9 @@ Based on MeshCore (MIT) and wadamesh (GPL-3.0).
 - Default radio: US/Canada narrow (910.525 MHz, BW 62.5 kHz, SF7). Change it in the first-boot wizard or Settings > Radio.
 
 ## microSD card
-Maps and message history live on the microSD card. **Use a 32 GB (or smaller) card, formatted FAT32; SanDisk
-recommended.** Without a card everything except offline maps works, and the device tells you what to buy.
-A large map pack is tens of thousands of small files: on a 32 KB-cluster card each takes 32 KB (a full South
-Florida pack, 81k tiles, is about 2.6 GB on the card).
+Maps and message history live on the microSD card. **Use a 16 or 32 GB card, formatted FAT32 as ONE volume
+(SD Card Formatter); SanDisk recommended.** A card that once held a Raspberry Pi system has old partitions the
+T-Deck cannot use: Settings > APEX > Storage warns about it. A county is 30-110 MB, a 15-mile city 100-170 MB.
 
 ## Install / update
 ### Easiest: web installer
@@ -56,17 +60,15 @@ button on the left side). 4. Release the trackball; the screen stays dark.
 esptool-js: https://espressif.github.io/esptool-js/ , baud 921600, Connect, add the rows above, Program, then reset.
 
 ## Maps for you and your friends
-Map packs are **not** in this repo or the releases. Two ways to get them:
-1. **Copy a card**: unzip a pack zip (made by `render_pack.py --zip`) to the root of a FAT32 card, so it has
-   `MAPS/osm/{z}/{x}/{y}.png`; then Map > Options > tile source microSD.
-2. **Run your own APEX map server** on any Linux PC with Docker and Python 3 + Pillow:
+Map packs are **not** in this repo or the releases. Each region is one PMTiles file:
+1. **Run your own APEX map server** on any Linux PC with Docker and Python 3 + Pillow (`scripts/apex/maps/`):
    ```
-   cd scripts/apex/maps
-   python3 render_pack.py --prepare --region south-florida --work ~/apex-maps --zip   # Geofabrik extract -> tiles
-   python3 map_server.py --port 8097 --packs ~/apex-maps/packs                     # serve on the LAN
+   python3 catalog.py ...            # regions: counties, cities (15 mi), state, country, with tile counts
+   python3 render_catalog.py --catalog catalog.json --work ~/apex-maps --threads 3   # -> packs-v4/<id>.pmtiles
+   python3 map_server.py --port 8097 --regions ~/apex-maps/packs-v4                  # /catalog.txt, /packs/<id>.pmtiles
    ```
-   Edit `regions.json` for your own area (any Geofabrik extract). On the T-Deck: Settings > APEX > Offline maps >
-   server `your-pc-ip:8097` > Check server > pick the region > home Wi-Fi > Auto-sync.
+   On the T-Deck: Settings > APEX > Offline maps > server `your-pc-ip:8097` > Check server > Add a region.
+2. **Copy from a PC**: put `<id>.pmtiles` on the FAT32 card as `MAPS/<id>/<id>.pmtiles`.
 
 Tiles are rendered from OpenStreetMap data (c) OpenStreetMap contributors, ODbL, with the OpenMapTiles schema and
 style (c) OpenMapTiles / MapTiler, CC-BY 4.0. Nothing is downloaded from openstreetmap.org's tile servers.
@@ -77,7 +79,8 @@ private team channel. The T-Deck's Bluetooth serves one phone app at a time (Mes
 
 ## Building
 PlatformIO: `pio run -e apex_tdeck -t mergebin` (outputs in `.pio/build/apex_tdeck/`). Optional:
-`APEX_MAP_SERVER=host:port` presets the map server address. Host tests: `scripts/run-host-tests.sh`.
+`APEX_MAP_SERVER=host:port` presets the map server address, `APEX_TZ=<zone id>` the time zone (see
+`src/helpers/TimeZones.h`; without it the wizard asks). Host tests: `scripts/run-host-tests.sh`.
 APEX code is behind `-D APEX_EXTRAS=1` (files `src/ApexBrand.h`, `src/ui-touch/Apex*`, `src/ui-touch/apex/`,
 `scripts/apex/`), so the upstream wadamesh environments still build unchanged.
 Upstream wadamesh documentation: [README.wadamesh.md](README.wadamesh.md).

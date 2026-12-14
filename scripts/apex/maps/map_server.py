@@ -6,10 +6,12 @@
   GET /tiles/<pack>/<z>/<x>/<y>.png       one tile of a pack (what the T-Deck auto-sync downloads)
   GET /<z>/<x>/<y>.png | .jpg             any pack's tile, for the map's on-demand fetch (JPEG re-encoded)
   GET /packs/<pack>-sd-pack.zip           the whole pack for copying to an SD card from a PC
+  GET /catalog.txt                        0.4 regions: id|level|name|w,s,e,n|zmin|zmax|tiles|bytes|built
+  GET /packs/<id>.pmtiles                 0.4 region file (HTTP Range: downloads resume)
   GET /                                   a short help page
 
 Read-only, no upstream fetching: a tile that is not in a pack is a 404.
-  python3 map_server.py --packs ~/apex-maps/packs --port 8097
+  python3 map_server.py --packs ~/apex-maps/packs --regions ~/apex-maps/packs-v4 --port 8097
 """
 import argparse, html, io, json, os, re, threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -22,6 +24,47 @@ except ImportError:  # JPEG re-encoding is optional
 TILE_RE = re.compile(r"^/tiles/([a-z0-9-]+)/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png$")
 ANY_RE = re.compile(r"^/(?:opentopo/)?(\d{1,2})/(\d{1,7})/(\d{1,7})\.(png|jpg)$")
 ZIP_RE = re.compile(r"^/packs/([a-z0-9-]+)-sd-pack\.zip$")
+PMT_RE = re.compile(r"^/packs/([a-z0-9][a-z0-9-]{0,38})\.pmtiles$")
+RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+class Regions:
+    """0.4: one PMTiles file per region (<id>.pmtiles + <id>.json from render_catalog.py)."""
+
+    def __init__(self, root):
+        self.root = root
+
+    def list(self):
+        out = []
+        if not self.root or not os.path.isdir(self.root):
+            return out
+        for f in sorted(os.listdir(self.root)):
+            if not f.endswith(".json") or f == "index.json":
+                continue
+            try:
+                m = json.load(open(os.path.join(self.root, f)))
+            except (OSError, ValueError):
+                continue
+            pm = os.path.join(self.root, m.get("file", ""))
+            if not m.get("file") or not os.path.isfile(pm) or os.path.getsize(pm) != m.get("bytes"):
+                continue  # still rendering, or stale metadata
+            out.append(m)
+        order = {"city": 0, "county": 1, "state": 2, "country": 3}
+        out.sort(key=lambda m: (order.get(m["level"], 9), m["name"]))
+        return out
+
+    def catalog(self):
+        lines = ["# APEX Mesh OS regions: id|level|name|w,s,e,n|zmin|zmax|tiles|bytes|built"]
+        for m in self.list():
+            w, s_, e, n = m["bbox"]
+            name = m["name"].replace("|", "/")[:43]
+            lines.append("%s|%s|%s|%.3f,%.3f,%.3f,%.3f|%d|%d|%d|%d|%s" % (
+                m["id"], m["level"], name, w, s_, e, n, m["zmin"], m["zmax"], m["tiles"], m["bytes"], m["built"][:10]))
+        return ("\n".join(lines) + "\n").encode()
+
+    def path(self, rid):
+        p = os.path.join(self.root or "", rid + ".pmtiles")
+        return p if self.root and os.path.isfile(p) else None
 
 
 class Packs:
@@ -59,6 +102,7 @@ class Packs:
 class H(BaseHTTPRequestHandler):
     server_version = "apex-map-server/1"
     packs = None
+    regions = None
 
     def log_message(self, fmt, *args):
         if os.environ.get("APEX_MAPS_LOG"):
@@ -75,11 +119,58 @@ class H(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def send_file_range(self, p, name):
+        """A whole file, or one byte range of it (206), so an interrupted download resumes."""
+        if not p:
+            return self.send(404, b"no such region\n", "text/plain")
+        size = os.path.getsize(p)
+        start, end, code = 0, size - 1, 200
+        rh = self.headers.get("Range")
+        if rh:
+            r = RANGE_RE.match(rh.strip())
+            if not r or (not r.group(1) and not r.group(2)):
+                return self.send(416, b"bad range\n", "text/plain", {"Content-Range": "bytes */%d" % size})
+            if r.group(1):
+                start = int(r.group(1))
+                end = min(int(r.group(2)), size - 1) if r.group(2) else size - 1
+            else:  # suffix: the last N bytes
+                start = max(0, size - int(r.group(2)))
+            if start >= size or start > end:
+                return self.send(416, b"range not satisfiable\n", "text/plain", {"Content-Range": "bytes */%d" % size})
+            code = 206
+        self.send_response(code)
+        self.send_header("Content-Type", "application/vnd.pmtiles")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Disposition", "attachment; filename=%s" % name)
+        if code == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        left = end - start + 1
+        try:
+            with open(p, "rb") as f:
+                f.seek(start)
+                while left > 0:
+                    chunk = f.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the device went away; it resumes with a Range next time
+
     def do_HEAD(self):
         self.do_GET()
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path == "/catalog.txt":
+            return self.send(200, self.regions.catalog(), "text/plain; charset=utf-8")
+        m = PMT_RE.match(path)
+        if m:
+            return self.send_file_range(self.regions.path(m.group(1)), m.group(1) + ".pmtiles")
         if path == "/manifest.json":
             return self.send(200, json.dumps(self.packs.manifest(), indent=1).encode(), "application/json")
         m = TILE_RE.match(path)
@@ -133,6 +224,15 @@ class H(BaseHTTPRequestHandler):
                     "<code>MAPS/osm/{z}/{x}/{y}.png</code>.</p><table><tr><th>pack</th><th>name</th><th>tiles</th>"
                     "<th>size</th><th>SD copy</th></tr>%s</table><p>Map data &copy; OpenStreetMap contributors (ODbL). "
                     "Style &copy; OpenMapTiles.</p>" % rows).encode()
+            regs = "".join(
+                "<tr><td>%s</td><td>%s</td><td>z%d-%d</td><td>%d</td><td><a href=\"/packs/%s\">%.0f MB</a></td></tr>" % (
+                    html.escape(r["level"]), html.escape(r["name"]), r["zmin"], r["zmax"], r["tiles"],
+                    html.escape(r["file"]), r["bytes"] / 1e6) for r in self.regions.list())
+            body = body.replace(b"<p>Map data", (
+                "<h3>Regions (0.4)</h3><p>On the T-Deck: Settings &gt; APEX &gt; Offline maps. From a PC: copy "
+                "<code>&lt;id&gt;.pmtiles</code> to <code>MAPS/&lt;id&gt;/&lt;id&gt;.pmtiles</code> on the card.</p>"
+                "<table><tr><th>level</th><th>region</th><th>zoom</th><th>tiles</th><th>file</th></tr>%s</table>"
+                "<p>Map data" % regs).encode(), 1)
             return self.send(200, body, "text/html; charset=utf-8")
         self.send(404, b"not found\n", "text/plain")
 
@@ -140,10 +240,12 @@ class H(BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--packs", default=os.path.expanduser("~/apex-maps/packs"))
+    ap.add_argument("--regions", default=os.path.expanduser("~/apex-maps/packs-v4"))
     ap.add_argument("--bind", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8097)
     a = ap.parse_args()
     H.packs = Packs(a.packs)
+    H.regions = Regions(a.regions)
     srv = ThreadingHTTPServer((a.bind, a.port), H)
     srv.daemon_threads = True
     print("apex map server on %s:%d, packs in %s" % (a.bind, a.port, a.packs), flush=True)

@@ -21275,6 +21275,9 @@ static void clockSetManualCb(lv_event_t* e) {
   }
 #endif
   the_mesh.getRTCClock()->setCurrentTime((uint32_t)t);
+#if APEX_EXTRAS
+  apexNoteTimeSource(APEX_TS_MANUAL, millis());
+#endif
   if (g_lv.task) g_lv.task->showAlert(TR("Clock set"), 1400);
 }
 
@@ -21907,6 +21910,9 @@ static void buildSoundPage() {
 
 // ---- Settings > Clock & time -------------------------------------------------------
 static void buildClockPage() {
+#if APEX_EXTRAS
+  apexClockRows();   // time source, DST Auto/On/Off, quick fix
+#endif
   {
     lv_obj_t* c = setCard("Time zone");
     lv_obj_t* r = setActionRow(c, UI_ICON_GLOBE, "Time zone", touchPrefsTimezoneLabel(touchPrefsGetTimezone()), openTimezoneCb);
@@ -41706,6 +41712,9 @@ static bool ensureHistFlushTaskRunning() {
 // tile was queued recently. Called from renderMapTiles after a SPIFFS
 // miss; the actual fetch happens off-thread.
 static void queueTileForFetch(uint8_t z, int32_t x, int32_t y) {
+#if APEX_EXTRAS
+  if (!apexFetchWhileBrowsing()) return;   // offline-first (Settings > APEX > Offline maps)
+#endif
   // Boards with a microSD backend fetch whenever SOME cache is mounted, and the
   // destination follows whatever s_tile_fs currently points at: the card in
   // microSD-tile mode (downloads merge into the SD library, #20), or the
@@ -42069,6 +42078,9 @@ static PmTilesCard::Archive* pmTilesOpenActive(const PmTilesArchive*& archive) {
 }
 
 static bool pmTilesHasTile(uint8_t z, int32_t x, int32_t y) {
+#if APEX_EXTRAS
+  return apexPmHas(z, x, y);   // every installed region, not one picked archive
+#endif
   const PmTilesArchive* archive = nullptr;
   PmTilesCard::Archive* file = pmTilesOpenActive(archive);
   if (!file) return false;
@@ -42081,6 +42093,9 @@ static bool pmTilesHasTile(uint8_t z, int32_t x, int32_t y) {
 
 static bool loadPmTilesTile(uint8_t z, int32_t x, int32_t y,
                             uint8_t** out_data, size_t* out_len) {
+#if APEX_EXTRAS
+  return apexPmLoad(z, x, y, out_data, out_len);   // every installed region, most detailed first
+#endif
   const PmTilesArchive* archive = nullptr;
   PmTilesCard::Archive* file = pmTilesOpenActive(archive);
   if (!file) return false;
@@ -42290,6 +42305,9 @@ static uint16_t s_map_ovz_miss_ok = 0;   // s_tile_fetch_ok when the ring was la
 // Can a download still bring a tile that is not on storage? Then the map waits for it,
 // as before, rather than drawing a stand-in the arriving tile would have to replace.
 static bool mapTileFetchCanFill() {
+#if APEX_EXTRAS
+  if (!apexFetchWhileBrowsing()) return false;   // offline-first: nothing streams while browsing
+#endif
 #if defined(ESP32) && defined(MULTI_TRANSPORT_COMPANION)
   return WiFi.status() == WL_CONNECTED;
 #else
@@ -42545,9 +42563,20 @@ static uint32_t mapSdZoomLevels() {
   return s_map_zoom_levels;
 }
 // The levels the zoom controls may use, or 0 for no limit (option off too).
-static uint32_t mapZoomFitLevels() { return s_map_zoom_fit ? mapSdZoomLevels() : 0; }
+static uint32_t mapZoomFitLevels() {
+#if APEX_EXTRAS
+  if (const uint32_t l = apexZoomLevels()) return l;   // the deepest region installed here
+#endif
+  return s_map_zoom_fit ? mapSdZoomLevels() : 0;
+}
 #else
-static uint32_t mapZoomFitLevels() { return 0; }
+static uint32_t mapZoomFitLevels() {
+#if APEX_EXTRAS
+  return apexZoomLevels();
+#else
+  return 0;
+#endif
+}
 #endif
 
 // Nearest level in `levels` to z; a tie goes to the wider view.
@@ -42559,7 +42588,7 @@ static uint8_t mapZoomNearestLevel(uint32_t levels, int z) {
   return (uint8_t)z;
 }
 
-#if CAP_MAP_PMTILES
+#if CAP_MAP_PMTILES || APEX_EXTRAS
 // Keep s_map_zoom on a level the map holds and the slider spanning only those
 // levels. Runs at the top of renderMapTiles, so every path that moves the zoom
 // (buttons, slider, contact jumps, route overview, restore) goes through it.
@@ -42567,6 +42596,15 @@ static void mapZoomFitApply() {
   const uint32_t levels = mapZoomFitLevels();
   int lo = k_map_zoom_min, hi = k_map_zoom_max;
   bool moved = false;
+#if APEX_EXTRAS
+  // APEX: the slider stops at the deepest level installed here. A zoom past it (the map was
+  // panned from a city into a county) stays while the enlarged tiles can cover it.
+  if (levels) {
+    hi = 31 - __builtin_clz(levels);
+    if (s_map_zoom > hi + MapOverzoom::kMaxDepth) { s_map_zoom = (uint8_t)hi; moved = true; }
+  }
+  if (false)
+#endif
   if (levels) {
     lo = __builtin_ctz(levels);
     hi = 31 - __builtin_clz(levels);
@@ -42610,7 +42648,7 @@ static uint8_t bestAvailableZoom(double lat, double lon) {
 // runs on tab activation or pan/zoom (not on every refresh tick).
 static void renderMapTiles() {
   if (!s_map_canvas) return;
-#if CAP_MAP_PMTILES
+#if CAP_MAP_PMTILES || APEX_EXTRAS
   mapZoomFitApply();
 #endif
 
@@ -42815,6 +42853,12 @@ static void renderMapTiles() {
 #if CAP_MAP_OVERZOOM
       if (!fetch_can_fill)
         ovz = (uint8_t)mapOverzoomInto(s_map_zoom, wanted[i].tx, wanted[i].ty, dst->rgb565, kTileBufBytes);
+#if APEX_EXTRAS
+      if (!ovz && !fetch_can_fill) {   // nobody has it: a calm grid, never a white hole
+        apexPlaceholderTile(dst->rgb565, kTileBufBytes);
+        ovz = 9;
+      }
+#endif
       if (!ovz) continue;
       rgb = dst->rgb565;
       dw = dh = 256;
@@ -42950,6 +42994,18 @@ static void renderMapTiles() {
   //     Missing edge tiles just fill in as they download.
   //   • nothing rendered (panned into an un-tiled area) → show a clear,
   //     human message that depends on whether we can actually fetch.
+#if APEX_EXTRAS
+  {
+    int n_ph = 0, n_ovz = 0;
+    for (int _ti = 0; _ti < k_map_visible_tiles_max; ++_ti) {
+      const MapTile& t = s_map_tiles[_ti];
+      if (!t.in_use || t.z != s_map_zoom) continue;
+      if (t.ovz == 9) ++n_ph; else if (t.ovz) ++n_ovz;
+    }
+    s_map_last_missing = n_missing;
+    apexMapAfterRender(n_ph, n_ovz);
+  }
+#endif
   mapSetHasPack(any_loaded);
   // Remember the gap count so the bottom info bar can show a compact
   // "downloading" / "Wi-Fi off" hint even when the map is partially loaded
@@ -45805,7 +45861,7 @@ static bool mapZoomReachable(uint8_t z) {
   const long ty = (long)floor(wy / 256.0);
   if (tileExistsAt(z, tx, ty)) return true;   // SD /maps/osm pack OR LittleFS /tiles
 #if defined(MULTI_TRANSPORT_COMPANION)
-  if (WiFi.status() == WL_CONNECTED) return true;   // renderMapTiles will fetch it
+  if (mapTileFetchCanFill()) return true;   // renderMapTiles will fetch it
 #endif
   return false;
 }
@@ -45931,7 +45987,11 @@ static void mapZoomStep(bool zoom_in) {
     }
   }
   if (!want) {
+#if APEX_EXTRAS
+    if (g_lv.task) g_lv.task->showAlert(zoom_in ? "Max detail for this area" : TR("Min zoom for this pack"), 1200);
+#else
     if (g_lv.task) g_lv.task->showAlert(zoom_in ? TR("Max zoom for this pack") : TR("Min zoom for this pack"), 1200);
+#endif
     return;
   }
 #else
@@ -46729,6 +46789,10 @@ static void refreshMapInfoLabel() {
   char tail[48];
 #if defined(ESP32) && defined(MULTI_TRANSPORT_COMPANION)
   const bool wifi_up = (WiFi.status() == WL_CONNECTED);
+#if APEX_EXTRAS
+  if (apexMapInfoTail(tail, sizeof tail)) {
+  } else
+#endif
   if (tileFetchPendingLoad() > 0) {
     snprintf(tail, sizeof(tail), "\xe2\x86\x93 %u downloading",
              (unsigned)tileFetchPendingLoad());
@@ -66862,6 +66926,7 @@ static void drawerStepCb(lv_event_t* e) {
 #if APEX_EXTRAS
 #include "apex/ApexUi.inc"   // APEX Mesh OS UI (MIT)
 #include "apex/ApexV03.inc"  // APEX Mesh OS 0.3: storage, offline maps, team tracking, licenses (MIT)
+#include "apex/ApexV04.inc"  // APEX Mesh OS 0.4: offline-first maps by region, storage, time, wizard (MIT)
 static void openAppDrawer() {
   if (apexHomeEnabled() && !s_apex_wada_drawer) apexRenderHome();   // APEX tiles take the drawer's place
   else renderAppDrawer(true);
@@ -74621,6 +74686,11 @@ static void buildBootSplash() {
 // advances; Wi-Fi (optional) is committed on Finish, which then reboots once so
 // the radio re-inits with the chosen region and Wi-Fi associates.
 static const lv_coord_t kSetupBtnH = 40;
+#if APEX_EXTRAS
+#define APEX_SETUP_TAG(n, stock) ("Step " #n " of 5")   // APEX adds Time and zone + Offline maps
+#else
+#define APEX_SETUP_TAG(n, stock) TR(stock)
+#endif
 
 static void setupShowStep(int step);   // fwd: nav callbacks below call back into it
 static void setupFillRegionList();      // fwd: built by the region step + recoloured on tap
@@ -74913,8 +74983,12 @@ static void setupShowStep(int step) {
     const int header_bottom = setupHeader(TR("Welcome to " APEX_PRODUCT_UPPER), nullptr, nullptr);
     lv_obj_t* m = lv_label_create(s_setup_root);
     lv_label_set_text(m,
+#if APEX_EXTRAS
+        "Let's set up your device.\n\nName, LoRa region, time zone and offline maps. Takes about two minutes.");
+#else
         TR("Let's set up your device.\n\n"
         "You'll pick a name and choose your LoRa region. Takes about a minute."));
+#endif
     lv_label_set_long_mode(m, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(m, sw - 24);
     lv_obj_set_style_text_font(m, &g_font_14, LV_PART_MAIN);
@@ -74935,7 +75009,7 @@ static void setupShowStep(int step) {
     setupBtn(TR("Skip"), setupSkipCb, false, 12, row_y, 96);
     setupBtn(TR("Get Started"), setupGetStartedCb, true, 12 + 96 + 8, row_y, sw - 24 - 96 - 8);
   } else if (step == 1) {
-    int y = setupHeader(TR("Choose your name"), TR("How you'll appear to other nodes. You can change this later in Settings."), TR("Step 1 of 3"));
+    int y = setupHeader(TR("Choose your name"), TR("How you'll appear to other nodes. You can change this later in Settings."), APEX_SETUP_TAG(1, "Step 1 of 3"));
     s_setup_name_ta = lv_textarea_create(s_setup_root);
     lv_obj_set_size(s_setup_name_ta, sw - 24, 36);
     lv_obj_set_pos(s_setup_name_ta, 12, y + 6);
@@ -74954,7 +75028,7 @@ static void setupShowStep(int step) {
     setupBtn(TR("Back"), setupBackCb, false, 12, btn_y, 72);
     setupBtn(TR("Next"), setupNameNextCb, true, sw - 12 - 120, btn_y, 120);
   } else if (step == 2) {
-    int y = setupHeader(TR("Choose your region"), TR("Every node you talk to must match. You can change this later in Settings."), TR("Step 2 of 3"));
+    int y = setupHeader(TR("Choose your region"), TR("Every node you talk to must match. You can change this later in Settings."), APEX_SETUP_TAG(2, "Step 2 of 3"));
     s_setup_region_list = lv_obj_create(s_setup_root);
     lv_obj_remove_style_all(s_setup_region_list);
     lv_obj_set_size(s_setup_region_list, sw - 24, btn_y - (y + 6) - 8);
@@ -74967,8 +75041,11 @@ static void setupShowStep(int step) {
     setupFillRegionList();
     setupBtn(TR("Back"), setupBackCb, false, 12, btn_y, 72);
     s_setup_region_next_btn = setupBtn(TR("Next"), setupRegionNextCb, true, sw - 12 - 120, btn_y, 120);
+#if APEX_EXTRAS
+  } else if (apexSetupStep(step, sw, sh, btn_y)) {   // time & zone, offline maps
+#endif
   } else {
-    int y = setupHeader(TR("Wi-Fi & Bluetooth"), nullptr, TR("Step 3 of 3"));
+    int y = setupHeader(TR("Wi-Fi & Bluetooth"), nullptr, APEX_SETUP_TAG(5, "Step 3 of 3"));
 #if defined(ESP32)
     // #416: Bluetooth is what the phone app finds the device by, so show it here
     // rather than leave it in the control center, where a fresh install looked

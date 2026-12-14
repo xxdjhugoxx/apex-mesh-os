@@ -43,6 +43,43 @@ lv_obj_t* s_flow_obj = nullptr;   // the light on the routes (flowDrawCb)
 lv_obj_t* s_north    = nullptr;
 lv_obj_t* s_clock    = nullptr;
 lv_obj_t* s_date     = nullptr;
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+// APEX Mesh OS: the small "A" mesh mark beside the date (static lines: drawn once with the
+// rest of the status, nothing animates, so it costs no frames). Dim cyan, never over the rings.
+lv_obj_t* s_apex_logo = nullptr;
+const lv_point_t kApexLogoA[3]   = {{0, 16}, {8, 0}, {16, 16}};   // the A
+const lv_point_t kApexLogoBar[2] = {{4, 10}, {12, 10}};           // its bar
+lv_obj_t* apexLogoBuild(lv_obj_t* parent, lv_coord_t px) {
+  lv_obj_t* box = lv_obj_create(parent);
+  lv_obj_remove_style_all(box);
+  lv_obj_clear_flag(box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  const lv_coord_t s = px < 12 ? 12 : px;
+  lv_obj_set_size(box, s + 2, s + 2);
+  static lv_point_t a[3], bar[2], dots[3];
+  for (int i = 0; i < 3; ++i) { a[i].x = kApexLogoA[i].x * s / 16 + 1; a[i].y = kApexLogoA[i].y * s / 16 + 1; dots[i] = a[i]; }
+  for (int i = 0; i < 2; ++i) { bar[i].x = kApexLogoBar[i].x * s / 16 + 1; bar[i].y = kApexLogoBar[i].y * s / 16 + 1; }
+  const lv_color_t cyan = lv_color_hex(0x22B8CF);
+  for (int k = 0; k < 2; ++k) {
+    lv_obj_t* l = lv_line_create(box);
+    lv_line_set_points(l, k ? bar : a, k ? 2 : 3);
+    lv_obj_set_style_line_color(l, cyan, 0);
+    lv_obj_set_style_line_width(l, s >= 20 ? 2 : 1, 0);
+    lv_obj_set_style_line_rounded(l, true, 0);
+    lv_obj_set_style_line_opa(l, 150, 0);
+  }
+  for (int i = 0; i < 3; ++i) {   // the mesh nodes at its corners
+    lv_obj_t* d = lv_obj_create(box);
+    lv_obj_remove_style_all(d);
+    const lv_coord_t r = s >= 20 ? 4 : 3;
+    lv_obj_set_size(d, r, r);
+    lv_obj_set_pos(d, dots[i].x - r / 2, dots[i].y - r / 2);
+    lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(d, cyan, 0);
+    lv_obj_set_style_bg_opa(d, 170, 0);
+  }
+  return box;
+}
+#endif
 lv_obj_t* s_unread   = nullptr;   // [dot] 3 new
 lv_obj_t* s_unread_n = nullptr;
 lv_obj_t* s_unread_w = nullptr;
@@ -1092,7 +1129,7 @@ void reserveHud() {
 // the date line, which then says why, moves into its place. The face's line
 // height is its digit height (it has nothing else).
 bool s_clock_shown = true;
-void placeHud() {
+void placeHudCore() {
   const lv_coord_t clock_h = lv_font_get_line_height(CST_CLOCK_FONT);
   const lv_coord_t lh = lv_font_get_line_height(small());
   if (s_clock_shown) lv_obj_clear_flag(s_clock, LV_OBJ_FLAG_HIDDEN);
@@ -1137,6 +1174,19 @@ void placeHud() {
     lv_obj_align(s_batt, far_top, -sx * K(14), K(10));
   }
 }
+
+// The APEX mark sits on the date's line, on the side away from the screen edge.
+void placeHud() {
+  placeHudCore();
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  if (s_apex_logo && s_date) {
+    lv_obj_update_layout(s_date);
+    const bool right = !s_portrait && (s_hud == 1 || s_hud == 2);
+    lv_obj_align_to(s_apex_logo, s_date, right ? LV_ALIGN_OUT_LEFT_MID : LV_ALIGN_OUT_RIGHT_MID, right ? -K(6) : K(6), 0);
+  }
+#endif
+}
+
 void placeClock(bool shown) {
   s_clock_shown = shown;
   placeHud();
@@ -1173,6 +1223,9 @@ void hudOpaExec(void* var, int32_t v) {
   (void)var;
   for (lv_obj_t* o : { s_clock, s_date, s_unread, s_info, s_batt })
     if (o) lv_obj_set_style_opa(o, (lv_opa_t)v, 0);
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  if (s_apex_logo) lv_obj_set_style_opa(s_apex_logo, (lv_opa_t)v, 0);   // fades with the date
+#endif
 }
 void hudShownReady(lv_anim_t*) { s_hud_moving = false; }
 void hudHiddenReady(lv_anim_t*) {
@@ -1349,6 +1402,9 @@ void cstShow(lv_obj_t* parent, const CstTheme& theme) {
   lv_obj_set_style_text_letter_space(s_clock, -K1(1), 0);
   s_date  = text(s_scene, small(), s_th.sub);
   lv_obj_set_style_text_letter_space(s_date, K1(1), 0);
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  s_apex_logo = apexLogoBuild(s_scene, lv_font_get_line_height(small()));
+#endif
 #if CAP_DATE_WRAP
   if (s_portrait) lv_obj_set_style_text_align(s_date, LV_TEXT_ALIGN_CENTER, 0);   // a wrapped date (setDate)
 #endif
@@ -1422,6 +1478,9 @@ void cstHide() {
   if (s_static_buf) { lv_mem_free(s_static_buf); s_static_buf = nullptr; }
   s_root = s_scene = s_static = s_static_img = s_layer = s_flow_obj = s_north = nullptr;
   s_clock = s_date = s_halo = nullptr;
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  s_apex_logo = nullptr;
+#endif
   s_core = s_core_glow = s_self_ring = nullptr;
   s_unread = s_unread_n = s_unread_w = nullptr;
   s_info = s_info_n = s_info_t = nullptr;

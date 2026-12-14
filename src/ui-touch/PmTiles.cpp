@@ -96,6 +96,12 @@ bool parseHeader(const uint8_t* bytes, size_t length, Header& header) {
   header.tile_type = bytes[99];
   header.min_zoom = bytes[100];
   header.max_zoom = bytes[101];
+  // Bounds (degrees x 1e7, little-endian int32): lets a reader with several archives skip
+  // the ones that cannot hold a tile without walking their directories.
+  header.min_lon_e7 = static_cast<int32_t>(readU32(bytes + 102));
+  header.min_lat_e7 = static_cast<int32_t>(readU32(bytes + 106));
+  header.max_lon_e7 = static_cast<int32_t>(readU32(bytes + 110));
+  header.max_lat_e7 = static_cast<int32_t>(readU32(bytes + 114));
 
   return header.root_dir_bytes != 0 && header.min_zoom <= header.max_zoom;
 }

@@ -58,3 +58,12 @@ src/ui-touch/doc_radio_apps.h
 scripts/apex/__pycache__/
 __pycache__/
 *.pyc
+# APEX: map data and build output never go in the repo (map packs are rebuilt from OSM)
+*.pmtiles
+!test/fixtures/apex_sample.pmtiles
+*.mbtiles
+*.osm.pbf
+/MAPS/
+/dist/
+/out/
+*.log

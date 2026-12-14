@@ -1,4 +1,7 @@
 #if APEX_EXTRAS
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+#include "helpers/ApexTimeSource.h"
+#endif
 #include "ui-touch/ApexDelivery.h"   // APEX Mesh OS: read-only delivery status (MIT)
 #include "ui-touch/ApexTeam.h"       // APEX Mesh OS: team positions read from channel texts (MIT)
 #endif
@@ -4892,6 +4895,9 @@ void MyMesh::handleCmdFrame(size_t len) {
     uint32_t curr = getRTCClock()->getCurrentTime();
     if (secs >= curr) {
       getRTCClock()->setCurrentTime(secs);
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+      apexNoteTimeSource(APEX_TS_PHONE, millis());
+#endif
       writeOKFrame();
     } else {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);

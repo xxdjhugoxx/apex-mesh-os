@@ -911,6 +911,19 @@ void        touchPrefsSetTimezone(uint8_t id);
  *  `out` is always null-terminated when out_cap > 0. */
 void touchPrefsBuildLocalTz(char* out, int out_cap);
 
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+/** APEX Mesh OS: "Daylight saving time: Auto / On / Off" (0/1/2) and the +/- hour quick
+ *  fix, applied on top of the zone's rule by touchPrefsBuildLocalTz (helpers/ApexTime.h).
+ *  Stored in the "apex" NVS namespace. tzConfirmed: the user (or the wizard, or the
+ *  build default) has chosen the zone, so a GPS fix no longer suggests one. */
+uint8_t apexTzDstMode();
+void    apexTzSetDstMode(uint8_t mode);
+int     apexTzAdjust();
+void    apexTzSetAdjust(int hours);
+bool    apexTzConfirmed();
+void    apexTzSetConfirmed(bool on);
+#endif
+
 /** First-boot setup wizard completion flag. false until the user finishes (or
  *  skips) the on-device setup flow (welcome → name → region → Wi-Fi); true
  *  thereafter so the wizard never reappears on subsequent boots. */

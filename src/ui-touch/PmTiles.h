@@ -36,6 +36,7 @@ struct Header {
   uint8_t tile_type;
   uint8_t min_zoom;
   uint8_t max_zoom;
+  int32_t min_lon_e7, min_lat_e7, max_lon_e7, max_lat_e7;   // header bounds (0 when unset)
 };
 
 struct Entry {

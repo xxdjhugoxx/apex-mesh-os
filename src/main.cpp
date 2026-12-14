@@ -1,3 +1,6 @@
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+#include "helpers/ApexTimeSource.h"
+#endif
 #include <Arduino.h>   // needed for PlatformIO
 #include <Mesh.h>
 #include "MyMesh.h"
@@ -1626,6 +1629,9 @@ void setup() {
       // and the board's RTC chip are all updated the same way an NTP or GPS
       // sync would update them.
       rtc_clock.setCurrentTime(synced_epoch);
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+      apexNoteTimeSource(APEX_TS_WIFI, millis());
+#endif
       Serial.printf("[BOOT] cold-boot time sync ok: %lu\n", (unsigned long)synced_epoch);
     } else if (r != BootTimeSyncResult::Skipped) {
       Serial.printf("[BOOT] cold-boot time sync: %s\n", bootTimeSyncResultName(r));
@@ -2293,6 +2299,9 @@ void loop() {
           /* Mesh RTC stores UTC seconds (protocol-facing); display layer
            * converts to local via localtime_r() using the TZ from configTzTime. */
           rtc_clock.setCurrentTime((uint32_t)t);
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+          apexNoteTimeSource(APEX_TS_WIFI, millis());
+#endif
 #if defined(HAS_TOUCH_UI)
           if (report) ui_task.showAlert(TR("Clock synced"), 1200);   // answers "Sync clock from system"
 #endif

@@ -38,6 +38,7 @@ extra_flags() {
     test_indicator_expander|test_indicator_dio1) echo "-I variants/sensecap_indicator" ;;
     # The reader is a .cpp of its own; tinfl comes from the web build's miniz.
     test_pmtiles) echo "-I src/ui-touch -I web/third_party/miniz src/ui-touch/PmTiles.cpp web/third_party/miniz/miniz_tinfl.c" ;;
+    test_apex_v04) echo "-I src/ui-touch -I web/third_party/miniz src/ui-touch/PmTiles.cpp web/third_party/miniz/miniz_tinfl.c" ;;   # APEX 0.4
     # The firmware's own FatFs (exFAT on) under the archive reader, compiled as C.
     test_pmtiles_card) echo "-I test/fatfs_fakes -I arch/esp32/fatfs_exfat/src -I src/ui-touch -DCAP_MAP_PMTILES=1 src/ui-touch/PmTilesCard.cpp" ;;   # FatFs objects from prep
     test_emoji_deflated) echo "-I test/emoji_fakes -I $OUT/gen -I src/ui-touch" ;;

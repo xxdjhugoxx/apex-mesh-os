@@ -167,6 +167,9 @@ endif()
 # The Store's base (catalogs, app and language files): the URLs are literals in
 # UITask.cpp; this fails the configure when they move, so the proxy path never drifts.
 file(STRINGS ${UI}/UITask.cpp _store_url REGEX "\"http://firmware\\.wadamesh\\.com/apps/apps\\.json\"")
+if(NOT _store_url)   # APEX Mesh OS: the upstream host is behind APEX_UPSTREAM_FW (ApexBrand.h)
+  file(STRINGS ${UI}/UITask.cpp _store_url REGEX "APEX_UPSTREAM_FW \"/apps/apps\\.json\"")
+endif()
 if(NOT _store_url)
   message(FATAL_ERROR "the Store catalog URL http://firmware.wadamesh.com/apps/apps.json is gone from UITask.cpp: update WADA_STORE_BASE")
 endif()
