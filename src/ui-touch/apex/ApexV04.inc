@@ -197,15 +197,20 @@ struct ApexDl {
 };
 static ApexDl s_dl;
 
+// The fallback server (a build option, e.g. a home server) is used after the configured one did not answer.
+static volatile bool s_ax_use_fb = false;
+static bool apexFallbackAvail() {
+  return APEX_MAP_SERVER_FALLBACK[0] && strcmp(APEX_MAP_SERVER_FALLBACK, s_cfg_apex.map_srv) != 0;
+}
 static void apexServerUrl4(char* out, size_t cap, const char* path) {
-  const char* s = s_cfg_apex.map_srv;
+  const char* s = (s_ax_use_fb && apexFallbackAvail()) ? APEX_MAP_SERVER_FALLBACK : s_cfg_apex.map_srv;
   snprintf(out, cap, "%s%s%s", strncmp(s, "http://", 7) ? "http://" : "", s, path);
 }
 
 #if APEX_HW && CAP_MAP_PMTILES
 static TaskHandle_t s_ax_worker4 = nullptr;
 
-static void apexFetchCatalog(HTTPClient& http, WiFiClient& cl) {
+static void apexFetchCatalog1(HTTPClient& http, WiFiClient& cl) {
   if (!s_ax_cat) { s_ax_cat_err = -2; return; }
   char url[128];
   apexServerUrl4(url, sizeof url, "/catalog.txt");
@@ -236,6 +241,18 @@ static void apexFetchCatalog(HTTPClient& http, WiFiClient& cl) {
   http.end();
   s_ax_cat_n = n;
   s_ax_cat_err = n ? 0 : -3;
+}
+
+// The configured server first; if it does not answer and the build has a fallback, that one (and the downloads
+// follow whichever answered).
+static void apexFetchCatalog(HTTPClient& http, WiFiClient& cl) {
+  s_ax_use_fb = false;
+  apexFetchCatalog1(http, cl);
+  if (s_ax_cat_err && apexFallbackAvail()) {
+    s_ax_use_fb = true;
+    apexFetchCatalog1(http, cl);
+    if (s_ax_cat_err) s_ax_use_fb = false;
+  }
 }
 
 // Download the region at the head of the queue into /MAPS/<id>/<id>.pmtiles(.part).
@@ -272,6 +289,7 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
     if (code == 200 && have) { have = 0; SD.remove(part); s_dl.have = 0; s_dl.run_start_have = 0; }   // the server ignored the range
     if (code != 200 && code != 206) {
       http.end();
+      if (code <= 0 && apexFallbackAvail()) s_ax_use_fb = !s_ax_use_fb;   // no answer: the next try uses the other server
       snprintf(s_dl.msg, sizeof s_dl.msg, code == 404 ? "not on the server (yet)" : "server error %d", code);
       return;
     }

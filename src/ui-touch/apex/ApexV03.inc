@@ -39,6 +39,9 @@ static void apexV04Init();
 #ifndef APEX_MAP_SERVER_DEFAULT
 #define APEX_MAP_SERVER_DEFAULT ""   // set per build from the APEX_MAP_SERVER environment (never in the source)
 #endif
+#ifndef APEX_MAP_SERVER_FALLBACK
+#define APEX_MAP_SERVER_FALLBACK ""  // optional second server (APEX_MAP_SERVER_FALLBACK at build time), tried when the first does not answer
+#endif
 
 // ======================================================================
 // Prefs (namespace "apex", next to the 0.2 keys)
