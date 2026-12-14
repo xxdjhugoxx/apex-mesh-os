@@ -1,6 +1,7 @@
-# APEX Mesh OS
+# APEX Mesh OS for MeshCore
 
-**Off-grid team messaging and maps for the LilyGo T-Deck / T-Deck Plus, on the MeshCore LoRa mesh.**
+**MeshCore firmware for the LilyGo T-Deck / T-Deck Plus. Works with the MeshCore network and the MeshCore phone
+app. This is NOT Meshtastic.** Off-grid team messaging and maps on the MeshCore LoRa mesh.
 
 APEX Mesh OS is a touchscreen + keyboard firmware for the LilyGo T-Deck. It talks to any MeshCore network and to the
 MeshCore phone apps, and adds a team-first home screen, delivery tracking, privacy guards, offline maps from your
@@ -8,7 +9,9 @@ own map server, and team position sharing that ATAK can read.
 
 Based on MeshCore (MIT) and wadamesh (GPL-3.0).
 
-- **One-click install:** https://xxdjhugoxx.github.io/apex-mesh-os/ (Chrome or Edge on a PC)
+- **One-click install:** https://xxdjhugoxx.github.io/apex-mesh-os/ (Chrome or Edge on a PC). Pick a version:
+  **Stable** (tested on a T-Deck) or **Beta** (for testers, may have bugs). Until a version is marked Stable,
+  every version is a Beta.
 - **Releases:** https://github.com/xxdjhugoxx/apex-mesh-os/releases
 
 ## Features
@@ -45,7 +48,13 @@ T-Deck cannot use: Settings > APEX > Storage warns about it. A county is 30-110 
 ## Install / update
 ### Easiest: web installer
 Open https://xxdjhugoxx.github.io/apex-mesh-os/ in Chrome or Edge, put the T-Deck in boot mode
-(below), click **Install** (first time, erases the device) or **Update** (keeps contacts, channels and chats).
+(below), pick a version and click **Install**. Install erases the T-Deck (contacts, channels, chats and settings on
+the device; the microSD card is not touched). When it says done, **unplug the USB cable and press reset** (or switch
+the T-Deck off and on): a dark screen right after flashing means the chip is still in boot mode.
+
+> The installer's **Update (keeps data)** button is switched off for now. An update from 0.3 to 0.4 through it left
+> a T-Deck with a dark screen, and updating without erasing is not proven on hardware yet. It comes back once it
+> is. Updating by hand (table below) is for advanced users; if the screen stays dark, install the full image.
 
 ### Boot mode (needed for any flashing)
 1. Power switch ON. 2. Hold the **centre of the trackball** pressed. 3. Plug in USB-C (or press the **reset**
@@ -55,9 +64,9 @@ button on the left side). 4. Release the trackball; the screen stays dark.
 | File | Address | When |
 |---|---|---|
 | `apex-mesh-os-vX.Y.Z-tdeck.bin` | `0x0` | First install (Erase Flash first if coming from other firmware) |
-| `otadata-blank.bin` + `apex-mesh-os-vX.Y.Z-tdeck-app.bin` | `0xE000` + `0x10000` | Update without erasing (keeps all data) |
+| `otadata-blank.bin` + `apex-mesh-os-vX.Y.Z-tdeck-app.bin` | `0xE000` + `0x10000` | Update without erasing (advanced, not proven yet: see above) |
 
-esptool-js: https://espressif.github.io/esptool-js/ , baud 921600, Connect, add the rows above, Program, then reset.
+esptool-js: https://espressif.github.io/esptool-js/ , baud 921600, Connect, add the rows above, Program, then unplug and press reset.
 
 ## Maps for you and your friends
 Map packs are **not** in this repo or the releases. Each region is one PMTiles file:
