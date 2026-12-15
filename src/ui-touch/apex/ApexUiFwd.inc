@@ -66,6 +66,7 @@ static bool apexMapInfoTail(char* tail, size_t cap);
 static void apexClockRows();
 // First-boot wizard: 0.4 steps (time & zone = 3, offline maps = 4). True when handled.
 static bool apexSetupStep(int step, lv_coord_t sw, lv_coord_t sh, lv_coord_t btn_y);
+static bool apexWzSkipToTime();   // the wizard's Skip: still asks for the time zone (0.4.1)
 static const int kApexSetupLast = 5;   // the stock Wi-Fi & Bluetooth step comes last
 
 // ---- 0.4.1 (apex/ApexV041.inc) ----

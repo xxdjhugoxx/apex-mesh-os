@@ -49,6 +49,30 @@ inline State classify(const Inputs& in) {
   return kSearching;
 }
 
+// ---- Fix hysteresis (0.4.1 field bug: the icon flapped Fix <-> Searching outdoors) ----------
+// The parser's fix flag is whatever the LAST GGA or RMC said: one GGA with quality 0/6 or one
+// RMC with status V (both normal for a second while the receiver re-solves), or the parser being
+// cleared when the battery saver wakes the receiver, drops it for a second or two. Shown as is,
+// that flips the icon and restarts the "GPS 3/9" clock alternation. The shown fix holds until
+// there has been NO valid fix for kFixHoldMs.
+static constexpr uint32_t kFixHoldMs = 30000u;
+
+class FixHold {
+ public:
+  // raw: the parser says it has a fix now. Returns the fix to show.
+  bool update(bool raw, uint32_t now) {
+    if (raw) { last_ = now ? now : 1; ever_ = true; return true; }
+    return held(now);
+  }
+  bool held(uint32_t now) const { return last_ && (uint32_t)(now - last_) < kFixHoldMs; }
+  bool ever() const { return ever_; }                // a fix since the last reset
+  uint32_t lastMs() const { return last_; }
+  void reset() { last_ = 0; ever_ = false; }        // GPS switched off, or "Restart GPS search"
+ private:
+  uint32_t last_ = 0;
+  bool ever_ = false;
+};
+
 // Fix quality as 1..4 bars from HDOP (tenths: 11 = 1.1; 0 or 255 = not reported) and the
 // satellites used in the fix (-1/0 = not reported).
 inline int fixBars(int hdop10, int sats_used) {

@@ -74862,6 +74862,9 @@ static void setupWizardClose() {
 
 static void setupSkipCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+#if APEX_EXTRAS
+  if (apexWzSkipToTime()) return;   // the time zone is never skipped (0.4.1)
+#endif
   touchPrefsSetSetupDone(true);             // don't show it again on next boot
   setupWizardClose();
   if (g_lv.task) g_lv.task->showAlert(TR("You can run setup later in Settings \xE2\x86\x92 Device"), 2200);

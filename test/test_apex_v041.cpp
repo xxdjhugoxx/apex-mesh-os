@@ -176,8 +176,55 @@ static void testNotes() {
   CHECK(strlen(big.title) == sizeof big.title - 1 && strlen(big.text) == sizeof big.text - 1);
 }
 
+// 0.4.1 field bug: outdoors with a real fix the icon flipped Fix <-> Searching. The parser's
+// flag drops for a second or a few (one GGA quality 0, one RMC "V", the parser cleared on a
+// wake). Shown through FixHold + classify, the state must stay Fix through those gaps and
+// only go back to Searching after 30 s with no valid fix.
+static State shown(FixHold& h, bool raw, uint32_t now) {
+  Inputs in = on(600000, 200, h.update(raw, now), 0);
+  return classify(in);
+}
+static void testFixHold() {
+  FixHold h;
+  CHECK(!h.ever());
+  CHECK(shown(h, false, 1000) == kSearching);
+  // A fix every second for a minute, with gaps of 1..5 s: never anything but Fix.
+  uint32_t t = 10000;
+  bool all_fix = true;
+  for (int gap = 1; gap <= 5; ++gap) {
+    for (int i = 0; i < 10; ++i, t += 1000) all_fix &= shown(h, true, t) == kFix;
+    for (int i = 0; i < gap; ++i, t += 1000) all_fix &= shown(h, false, t) == kFix;
+  }
+  CHECK(all_fix);
+  CHECK(h.ever());
+  // A 29 s gap still Fix; the flag back resets the 30 s.
+  const uint32_t last = t; shown(h, true, last);
+  CHECK(shown(h, false, last + 29000) == kFix);
+  CHECK(shown(h, false, last + 29999) == kFix);
+  CHECK(shown(h, false, last + 30000) == kSearching);   // 30 s without a fix: searching again
+  CHECK(shown(h, true, last + 31000) == kFix);
+  // Flapping raw flag (fix, no fix, fix, ...) every second for 5 minutes: Fix throughout.
+  bool flap_ok = true;
+  for (uint32_t k = 0; k < 300; ++k) flap_ok &= shown(h, (k & 1) == 0, last + 32000 + k * 1000) == kFix;
+  CHECK(flap_ok);
+  // millis() wrapping past 2^32 inside a gap.
+  FixHold w;
+  w.update(true, 0xFFFFF000u);
+  CHECK(w.held(0x00000F00u));            // 7.9 s later, across the wrap
+  CHECK(!w.held(0xFFFFF000u + 30000u));
+  // Reset (GPS off / Restart GPS search) drops it at once.
+  h.reset();
+  CHECK(!h.ever());
+  CHECK(shown(h, false, last + 400000) == kSearching);
+  // A receiver that stops sending still goes Failed, hold or not.
+  FixHold f; f.update(true, 1000);
+  Inputs in = on(600000, 31000, f.update(false, 2000), 0);
+  CHECK(classify(in) == kFailed);
+}
+
 int main() {
   testStates();
+  testFixHold();
   testBars();
   testSky();
   testNotes();

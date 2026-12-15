@@ -678,7 +678,14 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
   s_ax_map_ph = n_placeholder;
   if (!s_map_canvas) return;
   if (s_ax_map_hint && (!lv_obj_is_valid(s_ax_map_hint) || lv_obj_get_parent(s_ax_map_hint) != s_map_canvas)) s_ax_map_hint = nullptr;
-  if (s_ax_map_btn && (!lv_obj_is_valid(s_ax_map_btn) || lv_obj_get_parent(s_ax_map_btn) != s_map_canvas)) s_ax_map_btn = nullptr;
+  // The button lives in the Map tab page, like the zoom buttons: the canvas sits BEHIND the
+  // tabview and the tab's transparent pan catcher takes every touch meant for it (0.4.1 field
+  // bug: "Download maps does nothing"). In the tab it gets taps and the trackball focus.
+  lv_obj_t* btn_parent = (s_map_info_lbl && lv_obj_is_valid(s_map_info_lbl)) ? lv_obj_get_parent(s_map_info_lbl) : s_map_canvas;
+  if (s_ax_map_btn && (!lv_obj_is_valid(s_ax_map_btn) || lv_obj_get_parent(s_ax_map_btn) != btn_parent)) {
+    if (lv_obj_is_valid(s_ax_map_btn)) lv_obj_del(s_ax_map_btn);
+    s_ax_map_btn = nullptr;
+  }
   if (!s_ax_map_hint) {
     s_ax_map_hint = lv_label_create(s_map_canvas);
     lv_obj_set_style_text_font(s_ax_map_hint, &g_font_12, LV_PART_MAIN);
@@ -719,7 +726,7 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
   // Nothing installed at all: one clear way forward.
   if (!installed && !s_c4.fetch_browse) {
     if (!s_ax_map_btn) {
-      s_ax_map_btn = lv_btn_create(s_map_canvas);
+      s_ax_map_btn = lv_btn_create(btn_parent);
       styleButton(s_ax_map_btn);
       lv_obj_set_style_bg_color(s_ax_map_btn, lv_color_hex(0x0E7490), LV_PART_MAIN);
       lv_obj_add_event_cb(s_ax_map_btn, apexDownloadMapsCb, LV_EVENT_CLICKED, nullptr);
@@ -731,8 +738,12 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
       lv_obj_set_size(s_ax_map_btn, 190, 40);
     }
     lv_obj_align(s_ax_map_btn, LV_ALIGN_CENTER, 0, -6);
+    if (lv_obj_has_flag(s_ax_map_btn, LV_OBJ_FLAG_HIDDEN)) navMarkDirty();   // the trackball can reach it
     lv_obj_clear_flag(s_ax_map_btn, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(s_ax_map_btn);
+    // First in the keypad/trackball order (right after the pan catcher), so the first Enter on
+    // the Map tab lands on it; nothing else is drawn in the middle of the tab.
+    if (btn_parent != s_map_canvas) { if (lv_obj_get_index(s_ax_map_btn) != 1) lv_obj_move_to_index(s_ax_map_btn, 1); }
+    else lv_obj_move_foreground(s_ax_map_btn);
     if (s_map_status_lbl) lv_obj_add_flag(s_map_status_lbl, LV_OBJ_FLAG_HIDDEN);
   } else if (s_ax_map_btn) {
     lv_obj_add_flag(s_ax_map_btn, LV_OBJ_FLAG_HIDDEN);
@@ -1277,6 +1288,9 @@ static int setupHeader(const char* title, const char* blurb, const char* step_ta
 static void setupShowStep(int step);
 
 static int s_ax_wz_zone = -1;          // picked zone id
+static bool s_ax_wz_time_only = false; // Skip on the welcome page: only the zone, then done
+static void setupWizardClose();
+static bool apexTzNeedsChoice();
 static int s_ax_wz_sub = 0;            // maps step: 0 Wi-Fi, 1 region
 static int s_ax_wz_region = -1;        // picked catalog index
 static lv_obj_t* s_ax_wz_list = nullptr;
@@ -1358,8 +1372,25 @@ static void apexWzTimeNextCb(lv_event_t* e) {
     }
   }
   apexTzSetConfirmed(true);
+  if (s_ax_wz_time_only) {   // came here from Skip: the zone was all that was left
+    s_ax_wz_time_only = false;
+    touchPrefsSetSetupDone(true);
+    setupWizardClose();
+    if (g_lv.task) g_lv.task->showAlert("You can run setup later in Settings \xE2\x86\x92 Device", 2200);
+    return;
+  }
   s_ax_wz_sub = 0;
   setupShowStep(4);
+}
+
+// 0.4.1 field bug 3: "Skip" on the welcome page skipped the time zone too, and the clock
+// stayed on UTC. Skip now leaves out everything but the zone.
+static bool apexWzSkipToTime() {
+  if (!apexTzNeedsChoice()) return false;
+  s_ax_wz_time_only = true;
+  setupShowStep(3);
+  if (g_lv.task) g_lv.task->showAlert("Pick your time zone, then you're done", 1800);
+  return true;
 }
 
 static void apexWzTimeStep(lv_coord_t sw, lv_coord_t btn_y) {
@@ -1697,8 +1728,11 @@ static void apexV04Init() {
 #if defined(APEX_TZ_DEFAULT_ID)
   // This build's zone (e.g. US Eastern), once: replaces the old European default on a device
   // updated from 0.3, and marks the zone as chosen so GPS does not second-guess it.
+  // 0.4.1: also replaces UTC (the public build's "not chosen yet" zone, e.g. carried over in
+  // settings restored from a public build), so this build never confirms UTC by accident.
   if (!apexTzConfirmed()) {
-    if (touchPrefsGetTimezone() == 0) touchPrefsSetTimezone((uint8_t)APEX_TZ_DEFAULT_ID);
+    const uint8_t z = touchPrefsGetTimezone();
+    if (z == 0 || z == 2) touchPrefsSetTimezone((uint8_t)APEX_TZ_DEFAULT_ID);
     apexTzSetConfirmed(true);
   }
 #endif

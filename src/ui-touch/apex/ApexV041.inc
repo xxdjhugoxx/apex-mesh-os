@@ -40,6 +40,8 @@ struct ApexGpsNow {
   int bars = 0;           // 1..4 with a fix
   uint32_t searching_ms = 0;
   bool sky = false;       // the receiver reports satellites in view (GSV)
+  bool held = false;      // Fix shown from the hold, not from the parser this second
+  bool resting = false;   // Fix shown while the battery saver rests the receiver
 };
 
 static uint32_t s_ax_gps_awake_since = 0;    // millis() the receiver was last switched on / woken
@@ -49,6 +51,13 @@ static uint32_t s_ax_gps_fix_epoch = 0;      // and its clock time
 static double   s_ax_gps_fix_lat = 0, s_ax_gps_fix_lon = 0;
 static uint32_t s_ax_gps_ttff_ms = 0;        // how long the first fix took (0: none yet)
 static int8_t   s_ax_gps_state_seen = -1;
+static apexgps::FixHold s_ax_fix_hold;       // the shown fix, with its 30 s hysteresis
+static bool     s_ax_gps_woke_from_rest = false;   // this awake spell is a battery-saver wake
+static bool     s_ax_gps_was_resting = false;
+static int      s_ax_gps_last_bars = 1;      // bars of the last real fix (shown while it rests)
+static int      s_ax_gps_last_used = -1;
+static bool     s_ax_gps_lock_toasted = false;   // "GPS locked" said since the GPS was switched on
+static constexpr uint32_t kAxWakeGraceMs = 60000u;   // a saver wake re-finds its fix within this
 
 #if defined(WADA_WEB)
 // Simulator screenshots: APEX_SIM_GPS = off | search | fix | fail | rest
@@ -69,14 +78,20 @@ static bool apexGpsSim(ApexGpsNow& g) {
 static ApexGpsNow apexGpsNow() {
   ApexGpsNow g;
 #if defined(WADA_WEB)
-  if (apexGpsSim(g)) return g;
+  // APEX_SIM_GPS=flap: the parser's fix flag 3 s on, 3 s off (the field bug), through the hold.
+  const char* sim_g = getenv("APEX_SIM_GPS");
+  const bool sim_flap = sim_g && !strcmp(sim_g, "flap");
+  if (!sim_flap && apexGpsSim(g)) return g;
+#else
+  const bool sim_flap = false;
 #endif
   if (!g_lv.task) return g;
   const uint32_t now = millis();
   apexgps::Inputs in;
-  in.enabled = g_lv.task->getGPSState();
-  in.resting = in.enabled && !s_gps_hw_on && s_gps_wake_at;
-  in.fix = in.enabled && !in.resting && g_lv.task->getGpsFix();
+  in.enabled = sim_flap || g_lv.task->getGPSState();
+  in.resting = !sim_flap && in.enabled && !s_gps_hw_on && s_gps_wake_at;
+  const bool raw_fix = sim_flap ? ((now / 3000u) & 1u) == 0
+                                : in.enabled && !in.resting && g_lv.task->getGpsFix();
 #if CAP_GPS_BAUD_FIND
   in.can_tell_silence = true;
   in.ms_since_sentence = gps.msSinceValidSentence();
@@ -89,13 +104,23 @@ static ApexGpsNow apexGpsNow() {
   in.can_tell_silence = false;
 #endif
   const bool awake = in.enabled && !in.resting;
+  if (!in.enabled) { s_ax_fix_hold.reset(); s_ax_gps_lock_toasted = false; s_ax_gps_woke_from_rest = false; }
   if (!awake) s_ax_gps_awake_since = 0;
-  else if (!s_ax_gps_awake_since) s_ax_gps_awake_since = now ? now : 1;
+  else if (!s_ax_gps_awake_since) {
+    s_ax_gps_awake_since = now ? now : 1;
+    s_ax_gps_woke_from_rest = s_ax_gps_was_resting;
+  }
+  s_ax_gps_was_resting = in.resting;
   in.on_ms = s_ax_gps_awake_since ? now - s_ax_gps_awake_since : 0;
+  // Hysteresis: Fix stays until there has been no valid fix for 30 s; after a battery-saver
+  // wake the last fix also stays for the minute a hot start needs (no flip to Searching).
+  in.fix = awake && s_ax_fix_hold.update(raw_fix, now);
+  if (awake && !in.fix && s_ax_fix_hold.ever() && s_ax_gps_woke_from_rest && in.on_ms < kAxWakeGraceMs) in.fix = true;
+  g.held = in.fix && !raw_fix;
   if (!awake || in.fix) s_ax_gps_search_since = 0;
   else if (!s_ax_gps_search_since) s_ax_gps_search_since = now ? now : 1;
   in.searching_ms = s_ax_gps_search_since ? now - s_ax_gps_search_since : 0;
-  if (in.fix) {
+  if (raw_fix) {
     if (!s_ax_gps_fix_ms && !s_ax_gps_ttff_ms && s_ax_gps_awake_since) s_ax_gps_ttff_ms = LV_MAX(1u, now - s_ax_gps_awake_since);
     s_ax_gps_fix_ms = now ? now : 1;
     s_ax_gps_fix_lat = g_lv.task->getNodeLat();
@@ -104,9 +129,27 @@ static ApexGpsNow apexGpsNow() {
     s_ax_gps_fix_epoch = rtc ? rtc->getCurrentTime() : 0;
   }
   g.st = apexgps::classify(in);
-  g.used = g_lv.task->getGpsSats();
+  g.used = sim_flap ? (raw_fix ? 9 : 0) : g_lv.task->getGpsSats();
+  if (sim_flap) { g.view = 12; g.sky = true; g.hdop10 = 12; }
   g.searching_ms = in.searching_ms;
-  if (g.st == apexgps::kFix) g.bars = apexgps::fixBars(g.hdop10, g.used);
+  if (g.st == apexgps::kFix) {
+    if (raw_fix) {
+      g.bars = apexgps::fixBars(g.hdop10, g.used);
+      s_ax_gps_last_bars = g.bars;
+      s_ax_gps_last_used = g.used;
+    } else {
+      g.bars = s_ax_gps_last_bars;
+      if (g.used <= 0) g.used = s_ax_gps_last_used;
+    }
+  } else if (g.st == apexgps::kResting && s_ax_fix_hold.ever()) {
+    // Resting between checks after a fix: the position is still good, say so (the icon
+    // used to look like Searching every time the saver rested the receiver).
+    g.st = apexgps::kFix;
+    g.resting = true;
+    g.held = true;
+    g.bars = s_ax_gps_last_bars;
+    g.used = s_ax_gps_last_used;
+  }
   return g;
 }
 
@@ -274,10 +317,30 @@ static void apexSbGpsUpdate(lv_obj_t* icon) {
     lv_obj_invalidate(icon);
   }
 }
-// While searching, every other 3 s the clock reads "GPS 3/9".
+static bool apexTzNeedsChoice();
+// While searching, every other 3 s the clock reads "GPS 3/9". With no time zone chosen the
+// clock is amber and every other 3 s reads "Set zone" (on every screen, 0.4.1 field bug 3).
 static void apexSbClockText(char* buf, size_t cap) {
+  const bool tz = apexTzNeedsChoice();
+  static bool s_tinted = false;
+  if (g_statusbar.clock) {
+    // Checked against the live colour: the bar re-colours the clock when it becomes current.
+    const lv_color_t amber = lv_color_hex(AX_AMBER);
+    if (tz && lv_obj_get_style_text_color(g_statusbar.clock, LV_PART_MAIN).full != amber.full) {
+      lv_obj_set_style_text_color(g_statusbar.clock, amber, LV_PART_MAIN);
+      s_tinted = true;
+    } else if (!tz && s_tinted) {
+      lv_obj_set_style_text_color(g_statusbar.clock, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
+      s_tinted = false;
+    }
+  }
   const ApexGpsNow g = apexGpsNow();
-  if (g.st != apexgps::kSearching || ((millis() / 3000u) & 1u) == 0) return;
+  const bool odd = ((millis() / 3000u) & 1u) != 0;
+  if (g.st != apexgps::kSearching) {
+    if (tz && odd) snprintf(buf, cap, "Set zone");
+    return;
+  }
+  if (!odd) return;
   char c[16]; apexGpsCounts(g, c, sizeof c);
   snprintf(buf, cap, "GPS %s", c);
 }
@@ -389,6 +452,9 @@ static void apexGpsRestartCb(lv_event_t* e) {
   s_gps_acq_since = 0;
   s_ax_gps_awake_since = 0;
   s_ax_gps_search_since = 0;
+  s_ax_fix_hold.reset();
+  s_ax_gps_lock_toasted = false;
+  s_ax_gps_woke_from_rest = false;
 #if CAP_GPS_BAUD_FIND
   apexGpsSky().clear();
 #endif
@@ -428,7 +494,8 @@ static void apexGpsPageRefresh() {
   if (!s_ax_gp_state || !lv_obj_is_valid(s_ax_gp_state)) { s_ax_gp_state = s_ax_gp_glyph = s_ax_gp_sky = s_ax_gp_info = nullptr; return; }
   const ApexGpsNow g = apexGpsNow();
   char st[64];
-  if (g.st == apexgps::kFix) snprintf(st, sizeof st, "%s \xC2\xB7 %d of 4 bars", apexGpsStateName(g.st), g.bars);
+  if (g.st == apexgps::kFix && g.resting) snprintf(st, sizeof st, "Position kept \xC2\xB7 resting (battery saver)");
+  else if (g.st == apexgps::kFix) snprintf(st, sizeof st, "%s \xC2\xB7 %d of 4 bars", apexGpsStateName(g.st), g.bars);
   else snprintf(st, sizeof st, "%s", apexGpsStateName(g.st));
   setLabelIfChanged(s_ax_gp_state, st);
   lv_obj_set_style_text_color(s_ax_gp_state, lv_color_hex(g.st == apexgps::kFix ? AX_GREEN : g.st == apexgps::kFailed ? AX_RED
@@ -490,9 +557,24 @@ static void apexTzBannerHome(lv_obj_t* root) {
   lv_obj_align(s_ax_home_tz, LV_ALIGN_BOTTOM_MID, 0, -4);
   lv_obj_add_event_cb(s_ax_home_tz, apexTzBannerTapCb, LV_EVENT_CLICKED, nullptr);
 }
+// The Map tab (0.4.1 field bug 3: the banner was on Home only). In the tab page, like the map's
+// own buttons (the canvas behind the tabview gets no touch), just above the coordinates line.
+static lv_obj_t* s_ax_map_tz = nullptr;
+static void apexTzBannerMap() {
+  if (s_ax_map_tz && !lv_obj_is_valid(s_ax_map_tz)) s_ax_map_tz = nullptr;
+  lv_obj_t* tab = (s_map_info_lbl && lv_obj_is_valid(s_map_info_lbl)) ? lv_obj_get_parent(s_map_info_lbl) : nullptr;
+  const bool want = tab && apexTzNeedsChoice();
+  if (s_ax_map_tz && (!want || lv_obj_get_parent(s_ax_map_tz) != tab)) { lv_obj_del(s_ax_map_tz); s_ax_map_tz = nullptr; }
+  if (!want || s_ax_map_tz) return;
+  s_ax_map_tz = apexTzBannerMake(tab, LV_MIN((lv_coord_t)(lv_obj_get_width(tab) - 16), (lv_coord_t)260));
+  lv_obj_add_flag(s_ax_map_tz, LV_OBJ_FLAG_FLOATING);
+  lv_obj_align(s_ax_map_tz, LV_ALIGN_BOTTOM_MID, 0, -24);
+  lv_obj_add_event_cb(s_ax_map_tz, apexTzBannerTapCb, LV_EVENT_CLICKED, nullptr);
+}
 static void apexTzBannerRefresh() {
   if (s_ax_home_tz && !lv_obj_is_valid(s_ax_home_tz)) s_ax_home_tz = nullptr;
   if (s_ax_home_tz && !apexTzNeedsChoice()) { lv_obj_del(s_ax_home_tz); s_ax_home_tz = nullptr; }
+  apexTzBannerMap();
 }
 
 // "Set time zone to <zone>?" once per power-on, with a GPS fix and no zone chosen.
@@ -1066,12 +1148,50 @@ static void apexV041AnimCb(lv_timer_t*) {
 #endif
 }
 
+// "GPS locked (n sats)": once, the first time a fix arrives after the GPS is switched on
+// (or Restart GPS search); never again for the battery saver's wakes.
+static void apexGpsLockToast() {
+#if CAP_GPS
+  if (s_ax_gps_lock_toasted || !g_lv.task) return;
+  const ApexGpsNow g = apexGpsNow();
+  if (g.st != apexgps::kFix || g.held) return;
+  s_ax_gps_lock_toasted = true;
+  char b[40];
+  if (g.used > 0) snprintf(b, sizeof b, "GPS locked (%d sats)", g.used);
+  else snprintf(b, sizeof b, "GPS locked");
+  g_lv.task->showAlert(b, 1800);
+#endif
+}
+
+// The clock's zone must stay the chosen one. 0.4.1 field bug 3: a fresh install with a zone set
+// showed UTC. Anything that leaves the C library's TZ different from the saved zone (a library
+// time call, an SNTP restart) is put right within 10 s, and logged once.
+static void apexTzKeep() {
+  static uint32_t last = 0;
+  if (millis() - last < 10000u) return;
+  last = millis();
+  char want[64];
+  touchPrefsBuildLocalTz(want, sizeof want);
+  const char* have = getenv("TZ");
+  if (have && !strcmp(have, want)) return;
+  static bool logged = false;
+#if !defined(WADA_WEB)
+  if (!logged) { logged = true; Serial.printf("[apex] TZ was '%s', set back to '%s'\n", have ? have : "(unset)", want); }
+#else
+  (void)logged;
+#endif
+  setenv("TZ", want, 1);
+  tzset();
+}
+
 static void apexV041Tick() {
+  apexTzKeep();
   if (!s_ax41_anim) s_ax41_anim = lv_timer_create(apexV041AnimCb, 140, nullptr);
   apexTzGpsAskTick();
   apexTzBannerRefresh();
   apexNotesTick();
 #if CAP_GPS
+  apexGpsLockToast();
   apexGpsPageRefresh();
   // The map tab follows the search (the sat count moves).
   if (s_map_canvas && getActiveTab() == MAP_TAB_INDEX && g_lv.task && !g_lv.task->getGpsFix()) refreshMapInfoLabel();
