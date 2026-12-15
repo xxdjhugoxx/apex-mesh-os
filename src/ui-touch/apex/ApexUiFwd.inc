@@ -67,3 +67,30 @@ static void apexClockRows();
 // First-boot wizard: 0.4 steps (time & zone = 3, offline maps = 4). True when handled.
 static bool apexSetupStep(int step, lv_coord_t sw, lv_coord_t sh, lv_coord_t btn_y);
 static const int kApexSetupLast = 5;   // the stock Wi-Fi & Bluetooth step comes last
+
+// ---- 0.4.1 (apex/ApexV041.inc) ----
+// GPS: the Quick Settings / GPS page line gets " · 3/9 sats"; Settings > GPS gets the
+// satellites card; the status bar's GPS glyph and its clock while searching.
+static void apexGpsStatusSuffix(char* s, size_t cap, int n);
+static void apexGpsPageCard();
+static void apexSbGpsSetup(lv_obj_t* icon);
+static void apexSbGpsUpdate(lv_obj_t* icon);
+static void apexSbClockText(char* buf, size_t cap);
+// Map: the corner and placeholder text while the GPS has no fix.
+static bool apexMapInfoCorner(char* b, size_t cap, bool have_pos);
+static bool apexMapNoCenterText(char* b, size_t cap);
+static bool apexGpsNoFixText(char* b, size_t cap, bool long_form);
+// Time zone: Home banner (and its refresh).
+static void apexTzBannerHome(lv_obj_t* root);
+static void apexTzBannerRefresh();
+// Lock screen.
+static void apexLockAugment();
+static void apexLockRefresh();
+static void apexLockHidden();
+static void apexLockUnlocked();
+static void apexV041Tick();
+#if defined(WADA_WEB)
+static bool apexSim41Open(const char* pg);
+#endif
+// A map download finished: the lock screen's notification list.
+static void apexNoteMapDone(const char* text);

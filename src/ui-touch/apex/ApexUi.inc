@@ -544,6 +544,22 @@ static void apexMapRefresh() {
     lv_obj_set_style_bg_color(hl, lv_color_hex(AX_EDGE), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(hl, 70, LV_PART_MAIN);
   }
+#if CAP_GPS
+  {
+    // 0.4.1: the GPS state without a fix ("GPS 3/9 - go outside"); centred on the last
+    // known position (the saved one) when there is one.
+    char gs[80];
+    if (apexGpsNoFixText(gs, sizeof gs, n == 0)) {
+      lv_obj_t* l = apexLabel(a, gs, &g_font_12, n == 0 ? AX_AMBER : AX_SUB);
+      lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+      lv_obj_set_width(l, w - 8);
+      lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+      if (n == 0) { lv_obj_center(l); return; }
+      lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -1);
+      lv_obj_move_foreground(l);
+    }
+  }
+#endif
   if (n == 0) {
     lv_obj_t* l = apexLabel(a, "no positions yet", &g_font_12, AX_SUB);
     lv_obj_center(l);
@@ -723,6 +739,7 @@ static void apexRenderHome() {
     if (d.act == AX_CHAN) s_ax.badge_chan = apexBadge(t);
   }
   lv_obj_update_layout(root);
+  apexTzBannerHome(root);   // 0.4.1: "Time zone not set - tap to choose"
   apexHomeRefresh(true);
 }
 

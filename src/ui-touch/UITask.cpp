@@ -5282,6 +5282,10 @@ static const char* gpsStatusStr(bool compact = false) {
       if (secs < 600) n += snprintf(s + n, sizeof s - n, " %lum%02lus", (unsigned long)(secs / 60), (unsigned long)(secs % 60));
       else            n += snprintf(s + n, sizeof s - n, " %lum", (unsigned long)(secs / 60));
     }
+#if APEX_EXTRAS
+    apexGpsStatusSuffix(s, sizeof s, n);   // " · 3/9 sats"
+    n = (int)strlen(s);
+#endif
 #if CAP_GPS_BAUD_FIND
     // These boards build their GPS on our provider, which knows whether sentences arrive:
     // the one thing that tells a receiver still searching from one that is silent (#778).
@@ -20802,6 +20806,9 @@ static void tzPickerSelectCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   const int idx = (int)(intptr_t)lv_event_get_user_data(e);
   touchPrefsSetTimezone((uint8_t)idx);
+#if APEX_EXTRAS
+  apexTzSetConfirmed(true);      // chosen: the "Time zone not set" banner goes
+#endif
   applyTimeOffsetNow();          // rebuild the POSIX TZ from the new zone + tzset()
   tzBtnLabelRefresh();
   tzPickerClose();
@@ -21577,6 +21584,9 @@ static void buildGpsPage() {
       lv_label_set_text(g_set_modal.gps_status, gpsStatusStr());
     }
   }
+#if APEX_EXTRAS
+  apexGpsPageCard();   // satellites, signal per satellite, HDOP, times, tips, Restart GPS search
+#endif
 #if CAP_GPS_RECEIVER
   {
     lv_obj_t* c = setCard("Receiver");
@@ -22331,7 +22341,11 @@ static void buildLockPage() {
 #endif
 #if CAP_LOCK_SCREEN
     // Up to two unread conversations show on the lock screen: with their last message, or only who wrote.
+#if APEX_EXTRAS
+    setSwitchRow(c, "Show message preview on lock screen", "Off shows who wrote and how many, not what (privacy).",
+#else
     setSwitchRow(c, "Message text on lock screen", "Off shows who wrote and how many, not what.",
+#endif
                  touchPrefsGetLockPreviews(), [](lv_event_t* e) {
                    if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
                    touchPrefsSetLockPreviews(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
@@ -42657,6 +42671,11 @@ static void renderMapTiles() {
     freeMapTiles();
     mapSetHasPack(false);
     if (s_map_status_lbl) {
+#if APEX_EXTRAS
+      char nc[160];
+      if (apexMapNoCenterText(nc, sizeof nc)) lv_label_set_text(s_map_status_lbl, nc);
+      else
+#endif
       lv_label_set_text(s_map_status_lbl,
           TR("Map — set your location\nin Settings \xe2\x86\x92 Profile to\nshow the map here."));
       lv_obj_clear_flag(s_map_status_lbl, LV_OBJ_FLAG_HIDDEN);
@@ -46819,6 +46838,9 @@ static void refreshMapInfoLabel() {
   char buf[40];
   if (lat == 0.0 && lon == 0.0) snprintf(buf, sizeof(buf), TR("GPS unset"));
   else                          snprintf(buf, sizeof(buf), "%.4f, %.4f", lat, lon);
+#if APEX_EXTRAS
+  apexMapInfoCorner(buf, sizeof buf, !(lat == 0.0 && lon == 0.0));   // "last known · GPS 3/9" while searching
+#endif
   lv_label_set_text(s_map_info_lbl, buf);
   if (s_map_count_lbl) lv_label_set_text(s_map_count_lbl, tail);
 
@@ -56789,19 +56811,35 @@ static void lockscreenUpdateClock() {
 #endif
 }
 
-// ---- The wadamesh mark ----------------------------------------------------------
+// ---- The wadamesh mark (APEX builds: the APEX "A" mark) ---------------------------
 // Two zigzags crossing on a centre line, seven nodes, from its 180 x 120 drawing
 // (nodes inside x 3..177, y 5..115), scaled to the object's height. While the
 // screen is lit, light runs along both lines and each node sends out a ring
 // (s_lock_anim redraws it).
+#if APEX_EXTRAS
+// APEX: the "A" mesh mark (the boot splash's artwork at 1.2x in the same drawing box): the
+// A's outline, and its lower legs + crossbar; six nodes, rings rising from the left foot
+// over the apex to the right foot. Drawn in APEX cyan.
+static const int16_t kMarkZig[2][5][2] = {
+  { { 28, 111 }, { 59, 60 }, { 90, 10 }, { 121, 60 }, { 152, 111 } },
+  { { 28, 111 }, { 59, 60 }, { 90, 60 }, { 121, 60 }, { 152, 111 } },
+};
+static const int kMarkNodeN = 6;
+static const int16_t kMarkNode[6][3] = {   // x, y, ring delay (ms)
+  { 28, 111, 0 }, { 59, 60, 300 }, { 90, 10, 600 }, { 90, 60, 600 }, { 121, 60, 900 }, { 152, 111, 1200 },
+};
+static constexpr uint32_t kMarkCyan = 0x22D3EE, kMarkCyanLight = 0x67E8F9;
+#else
 static const int16_t kMarkZig[2][5][2] = {
   { { 10, 60 }, { 50, 108 }, { 90, 60 }, { 130, 108 }, { 170, 60 } },
   { { 10, 60 }, { 50, 12 },  { 90, 60 }, { 130, 12 },  { 170, 60 } },
 };
+static const int kMarkNodeN = 7;
 static const int16_t kMarkNode[7][3] = {   // x, y, ring delay (ms)
   { 10, 60, 0 }, { 90, 60, 600 }, { 170, 60, 1200 }, { 50, 12, 300 },
   { 130, 12, 900 }, { 50, 108, 300 }, { 130, 108, 900 },
 };
+#endif
 
 static void lockMarkDrawCb(lv_event_t* e) {
   lv_draw_ctx_t* dc = lv_event_get_draw_ctx(e);
@@ -56815,6 +56853,12 @@ static void lockMarkDrawCb(lv_event_t* e) {
     return p;
   };
   const LockInk& k = s_lock_ink;
+#if APEX_EXTRAS
+  const uint32_t c_dot  = k.paper ? k.dot : kMarkCyan;        // APEX cyan whatever the theme
+  const uint32_t c_line = k.paper ? k.line : kMarkCyanLight;
+#else
+  const uint32_t c_dot = k.dot, c_line = k.line;
+#endif
   const bool live = !k.paper && s_lock_anim;
   const uint32_t now = millis();
 
@@ -56822,7 +56866,7 @@ static void lockMarkDrawCb(lv_event_t* e) {
   lv_draw_line_dsc_init(&ld);
   ld.width = (lv_coord_t)LV_MAX(2, (5 * s + 128) / 256);
   ld.round_start = ld.round_end = 1;
-  ld.color = lv_color_hex(k.dot);
+  ld.color = lv_color_hex(c_dot);
   ld.opa = k.paper ? LV_OPA_COVER : (lv_opa_t)51;   // the lines at 20 %
   for (int z = 0; z < 2; ++z) {
     for (int i = 0; i < 4; ++i) {
@@ -56851,7 +56895,7 @@ static void lockMarkDrawCb(lv_event_t* e) {
     lv_draw_line_dsc_init(&sd);
     sd.width = ld.width;
     sd.round_start = sd.round_end = 1;
-    sd.color = lv_color_hex(k.line);
+    sd.color = lv_color_hex(c_line);
     for (int z = 0; z < 2; ++z) {
       const uint32_t shift = (now % 800u) * 320u / 800u + (z ? 160u : 0u);
       for (int d = 0; d < 5; ++d) {
@@ -56869,25 +56913,25 @@ static void lockMarkDrawCb(lv_event_t* e) {
     lv_draw_rect_dsc_init(&rr);
     rr.radius = LV_RADIUS_CIRCLE;
     rr.bg_opa = LV_OPA_TRANSP;
-    rr.border_color = lv_color_hex(k.line);
+    rr.border_color = lv_color_hex(c_line);
     rr.border_width = 1;
-    for (int n = 0; n < 7; ++n) {
+    for (int n = 0; n < kMarkNodeN; ++n) {
       const uint32_t ph = (now + 2400u - (uint32_t)kMarkNode[n][2]) % 2400u;
       if (ph >= 1680u) continue;
       const int32_t q = (int32_t)ph * 256 / 1680;
       const lv_coord_t rad = (lv_coord_t)(r0 + r0 * 14 * q / 2560);
       rr.border_opa = (lv_opa_t)(140 * (256 - q) / 256);
-      if (s_look_rainbow) rr.border_color = lv_color_hex(lookRainbow(n, 7));
+      if (s_look_rainbow) rr.border_color = lv_color_hex(lookRainbow(n, kMarkNodeN));
       const lv_point_t c = px(kMarkNode[n][0] * 16, kMarkNode[n][1] * 16);
       const lv_area_t ra = { (lv_coord_t)(c.x - rad), (lv_coord_t)(c.y - rad), (lv_coord_t)(c.x + rad), (lv_coord_t)(c.y + rad) };
       lv_draw_rect(dc, &rr, &ra);
     }
   }
-  rd.bg_color = lv_color_hex(k.dot);
-  for (int n = 0; n < 7; ++n) {
+  rd.bg_color = lv_color_hex(c_dot);
+  for (int n = 0; n < kMarkNodeN; ++n) {
     const lv_point_t c = px(kMarkNode[n][0] * 16, kMarkNode[n][1] * 16);
     const lv_area_t na = { (lv_coord_t)(c.x - r0), (lv_coord_t)(c.y - r0), (lv_coord_t)(c.x + r0 - 1), (lv_coord_t)(c.y + r0 - 1) };
-    if (s_look_rainbow && !k.paper) rd.bg_color = lv_color_hex(lookRainbow(n, 7));   // each node its own hue
+    if (s_look_rainbow && !k.paper) rd.bg_color = lv_color_hex(lookRainbow(n, kMarkNodeN));   // each node its own hue
     lv_draw_rect(dc, &rd, &na);
   }
 }
@@ -57087,6 +57131,9 @@ static void lockCardCreate(lv_obj_t* parent, int idx) {
 
 static void lockscreenUpdateUnread() {
   if (!s_lock_unread || !g_lv.task) return;
+#if APEX_EXTRAS
+  return;   // 0.4.1: the notification list (apexLockRefresh) shows them
+#endif
   int pick[2];
   int np = 0;
   uint32_t sig = touchPrefsGetLockPreviews() ? 1u : 2u;
@@ -57655,11 +57702,20 @@ static void lockscreenShow() {
   lockscreenUpdateActivity();
   lockscreenUpdateUnread();
   lockscreenUpdateBattery();
+#if APEX_EXTRAS
+  apexLockAugment();   // 0.4.1: zone after the date, status row, notifications, time zone banner
+  apexLockRefresh();
+  if (!paper && !s_ui_muted) s_lock_anim = lv_timer_create(lockAnimCb, 66, nullptr);   // 15 fps: light on CPU
+#else
   if (!paper && !s_ui_muted) s_lock_anim = lv_timer_create(lockAnimCb, 40, nullptr);
+#endif
 }
 
 static void lockscreenHide() {
   lockscreenUnlockPopupHide();
+#if APEX_EXTRAS
+  apexLockHidden();
+#endif
   if (s_lock_anim) { lv_timer_del(s_lock_anim); s_lock_anim = nullptr; }
   if (s_lock_root) { lv_obj_del(s_lock_root); s_lock_root = nullptr; }
   s_lock_body = s_lock_mark = s_lock_clock = s_lock_date = s_lock_spark = s_lock_heard = s_lock_cap = nullptr;
@@ -57719,6 +57775,9 @@ static void serviceLockscreen() {
     s_lock_unread_ms = now;
     lockscreenUpdateUnread();
     lockscreenUpdateBattery();
+#if APEX_EXTRAS
+    apexLockRefresh();
+#endif
     // The activity line (packets heard + sparkline) rides the same repaint as the
     // rest: every second while the locked screen is lit, and on the due pass while
     // it is dark. Its guard inside skips the redraw when nothing changed, so a due
@@ -66927,6 +66986,7 @@ static void drawerStepCb(lv_event_t* e) {
 #include "apex/ApexUi.inc"   // APEX Mesh OS UI (MIT)
 #include "apex/ApexV03.inc"  // APEX Mesh OS 0.3: storage, offline maps, team tracking, licenses (MIT)
 #include "apex/ApexV04.inc"  // APEX Mesh OS 0.4: offline-first maps by region, storage, time, wizard (MIT)
+#include "apex/ApexV041.inc" // APEX Mesh OS 0.4.1: time zone banner, GPS states, lock screen (MIT)
 static void openAppDrawer() {
   if (apexHomeEnabled() && !s_apex_wada_drawer) apexRenderHome();   // APEX tiles take the drawer's place
   else renderAppDrawer(true);
@@ -68001,6 +68061,9 @@ static void buildGlobalStatusBar() {
   lv_obj_align(g_statusbar.gps_icon, LV_ALIGN_RIGHT_MID, -SBX(142), 0);
   lv_obj_add_flag(g_statusbar.gps_icon, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(g_statusbar.gps_icon, NAV_SKIP_FLAG);
+#if APEX_EXTRAS
+  apexSbGpsSetup(g_statusbar.gps_icon);   // the Quick Settings satellite + state badge; tap: GPS page
+#endif
 #endif
 
 #if defined(HAS_TDECK_GT911)
@@ -69302,7 +69365,12 @@ static void updateGlobalStatusBar() {
 #if CAP_GPS
   // ---- GPS ---- (while it is switched on: looking, or a position; a resting GPS keeps
   // the position it found)
+#if APEX_EXTRAS
+  apexSbGpsUpdate(g_statusbar.gps_icon);
+  if (false) {
+#else
   if (g_statusbar.gps_icon) {
+#endif
     const bool on = g_lv.task->getGPSState();
 #if defined(DOC_CAPTURE) && defined(DOC_GPS_ICON)
     const int st = DOC_GPS_ICON;   // capture builds: a GPS state to look at
@@ -69444,6 +69512,9 @@ static void updateGlobalStatusBar() {
   } else {
     formatUptimeShort(buf, sizeof buf);
   }
+#if APEX_EXTRAS
+  apexSbClockText(buf, sizeof buf);   // "GPS 3/9" every other 3 s while searching
+#endif
   if (strcmp(buf, s_last_clock) != 0) {
     lv_label_set_text(g_statusbar.clock, buf);
     strncpy(s_last_clock, buf, sizeof(s_last_clock) - 1);
@@ -88736,6 +88807,9 @@ void UITask::unlockScreen() {
   touchScreenBacklight(true);
 #if CAP_LOCK_SCREEN
   lockscreenHide();
+#if APEX_EXTRAS
+  apexLockUnlocked();   // open the notification that was tapped
+#endif
 #endif
   _last_input_ms = millis();
 }

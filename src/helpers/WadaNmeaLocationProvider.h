@@ -23,6 +23,9 @@
 
 #if defined(APEX_EXTRAS) && APEX_EXTRAS
 #include "ApexTimeSource.h"
+#include "../ui-touch/ApexGpsState.h"
+// APEX: satellites in view (GSV) for the status-bar icon and the GPS page. One instance.
+inline apexgps::Sky& apexGpsSky() { static apexgps::Sky s; return s; }
 #endif
 #include <helpers/sensors/MicroNMEALocationProvider.h>   // GPS_EN/GPS_RESET macros, LocationProvider
 #include <MicroNMEA.h>
@@ -358,6 +361,9 @@ public:
   // For the GPS page: is the receiver talking at all? Satellites at 0 with sentences
   // arriving is a receiver still searching; no sentences is a silent or mis-clocked one.
   uint32_t validSentences() const { return _valid_sentences; }
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  int apexHdop10() const { return nmea.getHDOP(); }   // tenths; 255 until a GGA reports it
+#endif
   uint32_t msSinceValidSentence() const { return _last_valid_ms ? millis() - _last_valid_ms : UINT32_MAX; }
   uint32_t activeBaud() const { return _active_baud; }
 
@@ -404,6 +410,9 @@ public:
           _last_valid_ms = millis();
           if (!_last_valid_ms) _last_valid_ms = 1;
           noteValidSentence();
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+          apexGpsSky().feed(sentence, _last_valid_ms);
+#endif
           if (SentenceTap tap = sentenceTap()) tap(sentence);
         }
       }

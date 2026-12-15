@@ -74,7 +74,11 @@
   #define CAP_GPS          1   // the computer's / phone's location (web/platform/WebLocation.h)
   #define CAP_GPS_RECEIVER 0   // ...not a serial receiver: no baud rate, no rest between checks
   #define CAP_OTA          0   // updated by reloading the page
+#if defined(WADA_SIM_SMALL) && defined(APEX_EXTRAS) && APEX_EXTRAS
+  #define CAP_LOCK_SCREEN  1   // APEX: T-Deck lock screen in the 320x240 screenshot simulator
+#else
   #define CAP_LOCK_SCREEN  0   // no unlock button
+#endif
   #define CAP_BATTERY      0
   #define CAP_USB_FILES    0
   #define CAP_RADIO_TOOLS  0   // no radio of its own: no Signal / Discover / Spectrum

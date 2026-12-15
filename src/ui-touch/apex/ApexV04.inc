@@ -496,6 +496,7 @@ static void apexDlTick() {
           apexMapUseSd4();
           apexMapsChanged();
           if (g_lv.task) g_lv.task->showAlert(s_dl.msg, 2000);
+          apexNoteMapDone(s_dl.msg);   // the lock screen's list
           s_dl.next_try_ms = now + 1000;
           if (!s_c4.nq) { release_wifi(); snprintf(s_dl.msg, sizeof s_dl.msg, "all downloads done"); }
         } else {
@@ -1250,8 +1251,8 @@ static void apexClockRows() {
   apexTimeRefreshLabels();
 }
 
-// A zone from GPS, once, when nobody chose one (public builds; the wizard asks too).
-static void apexTzAutoTick() {
+// 0.4.0's silent zone from GPS. 0.4.1 asks instead (apexTzGpsAskTick in ApexV041.inc).
+[[maybe_unused]] static void apexTzAutoTick() {
   static uint32_t last = 0;
   if (millis() - last < 15000) return;
   last = millis();
@@ -1335,6 +1336,10 @@ static void apexWzZoneCb(lv_event_t* e) {
 }
 static void apexWzTimeNextCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (s_ax_wz_zone < 0) {   // 0.4.1: an explicit choice, no silent default
+    if (g_lv.task) g_lv.task->showAlert("Tap your time zone first", 1600);
+    return;
+  }
   if (s_ax_wz_time_ta && lv_obj_is_valid(s_ax_wz_time_ta)) {
     kbMirrorSyncToReal();
     int Y = 0, Mo = 0, D = 0, h = 0, mi = 0;
@@ -1371,8 +1376,8 @@ static void apexWzTimeStep(lv_coord_t sw, lv_coord_t btn_y) {
     const uint8_t z = (la || lo) ? ApexTime::suggest(la, lo, &exact) : 0;
     if (exact) sugg = z;
   }
-  const int cur = s_ax_wz_zone >= 0 ? s_ax_wz_zone : (sugg >= 0 ? sugg : (int)touchPrefsGetTimezone());
-  if (s_ax_wz_zone < 0) { s_ax_wz_zone = cur; touchPrefsSetTimezone((uint8_t)cur); applyTimeOffsetNow(); }
+  // 0.4.1: nothing is picked until the user taps a zone (no silent default; Next asks for one).
+  const int cur = s_ax_wz_zone;
   const bool need_time = !apexClockValid();
   const lv_coord_t list_h = btn_y - (y + 4) - (need_time ? 44 : 22);
   s_ax_wz_list = apexWzList(y + 4, list_h);
@@ -1610,6 +1615,7 @@ static void apexSim4Tick() {
   if (opened || millis() - t0 < 4200) return;
   opened = true;
   apexSim4Seed();
+  if (apexSim41Open(pg)) return;
   if (!strcmp(pg, "storage4")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_STORAGE); }
   else if (!strcmp(pg, "maps4")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); }
   else if (!strcmp(pg, "picker")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); s_map_center_lat = 26.12; s_map_center_lon = -80.14; apexPickerOpen(-1); }
@@ -1646,7 +1652,7 @@ static void apexV04Tick() {
   apexSim4Tick();
 #endif
   apexDlTick();
-  apexTzAutoTick();
+  apexV041Tick();   // 0.4.1: asks before setting a zone from GPS (replaces apexTzAutoTick's silent pick)
   if (s_ax4_dl_lbl && lv_obj_is_valid(s_ax4_dl_lbl)) { char b[300]; apexDl4Text(b, sizeof b); lv_label_set_text(s_ax4_dl_lbl, b); }
   else s_ax4_dl_lbl = nullptr;
   if (s_ax4_sd_lbl && lv_obj_is_valid(s_ax4_sd_lbl)) {
