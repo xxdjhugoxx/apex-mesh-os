@@ -900,6 +900,19 @@ static bool apexTileInBounds(const PmTiles::Header& h, uint8_t z, int32_t x, int
   return lon_e >= h.min_lon_e7 / 1e7 && lon_w <= h.max_lon_e7 / 1e7 && lat_n >= h.min_lat_e7 / 1e7 && lat_s <= h.max_lat_e7 / 1e7;
 }
 
+// 0.4.6: the world + USA overview archive (/MAPS/overview/...), drawn gray.
+static bool apexPmIsOverview(int i) {
+  return i >= 0 && i < s_pmtiles_count && strstr(s_pmtiles[i].path, "/overview/") != nullptr;
+}
+// Is tile z/x/y entirely inside the archive's bounds?
+static bool apexTileInside(const PmTiles::Header& h, uint8_t z, int32_t x, int32_t y) {
+  if (!apexHeaderHasBounds(h)) return false;
+  const double n = (double)(1u << z);
+  const double lon_w = x / n * 360.0 - 180.0, lon_e = (x + 1) / n * 360.0 - 180.0;
+  const double lat_n = atan(sinh(M_PI * (1 - 2 * y / n))) * 180.0 / M_PI;
+  const double lat_s = atan(sinh(M_PI * (1 - 2 * (y + 1) / n))) * 180.0 / M_PI;
+  return lon_w >= h.min_lon_e7 / 1e7 && lon_e <= h.max_lon_e7 / 1e7 && lat_s >= h.min_lat_e7 / 1e7 && lat_n <= h.max_lat_e7 / 1e7;
+}
 // Archives that may hold z/x/y, the most detailed first (deepest zoom, then smallest box).
 static int apexPmCandidates(uint8_t z, int32_t x, int32_t y, int* out, int cap) {
   if (!s_pmtiles_scanned) pmTilesScan();
@@ -917,10 +930,26 @@ static int apexPmCandidates(uint8_t z, int32_t x, int32_t y, int* out, int cap) 
       if (b.max_zoom > a.max_zoom || (b.max_zoom == a.max_zoom && area(b) < area(a))) { const int t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
       else break;
     }
+  // 0.4.6: at the overview's levels the gray overview comes first, unless the tile lies
+  // entirely inside a region (a state's z5 tile is mostly blank outside the state).
+  if (z <= apexux::kOverviewMax && k > 1) {
+    int ov = -1;
+    bool inside = false;
+    for (int c = 0; c < k; ++c) {
+      if (apexPmIsOverview(out[c])) { ov = c; continue; }
+      if (apexTileInside(s_pmtiles[out[c]].header, z, x, y)) inside = true;
+    }
+    if (ov > 0 && apexux::overviewFirst(z, inside)) {
+      const int t = out[ov];
+      for (int c = ov; c > 0; --c) out[c] = out[c - 1];
+      out[0] = t;
+    }
+  }
   return k;
 }
 
 static bool apexPmFind(uint8_t z, int32_t x, int32_t y, bool want_data, uint8_t** out, size_t* out_len) {
+  if (want_data) s_ax_pm_gray = false;
   if (x < 0 || y < 0) return false;
   int cand[kPmTilesMax];
   const int k = apexPmCandidates(z, x, y, cand, kPmTilesMax);
@@ -941,6 +970,7 @@ static bool apexPmFind(uint8_t z, int32_t x, int32_t y, bool want_data, uint8_t*
     PmTilesCard::close(file);
     if (!ok || memcmp(data, sig, sizeof sig)) { lvglPsramFree(data); continue; }
     *out = data; *out_len = len;
+    s_ax_pm_gray = apexPmIsOverview(cand[c]);   // 0.4.6: the overview is drawn gray
     return true;
   }
   return false;
@@ -983,16 +1013,14 @@ static uint8_t apexAreaMaxZoom() {
 // With nothing installed here: every level (the map shows "Not downloaded" tiles).
 static uint32_t apexZoomLevels() {
   if (s_c4.fetch_browse) return 0;   // browsing online: wadamesh's own rules
-  const uint8_t hi = apexAreaMaxZoom();
-  const uint8_t top = hi ? hi : k_map_zoom_max;
-  return ((1u << (top + 1)) - 1) & ~((1u << k_map_zoom_min) - 1);
+  return apexux::zoomLevels(apexAreaMaxZoom());   // 0.4.6: to 19 inside a region (enlarged), 7 outside
 }
 
-// A missing tile: a dark slate square with a faint grid (no white, no checkerboard noise).
+// A missing tile: a light gray square with a faint grid (0.4.6: matches the gray overview).
 static void apexPlaceholderTile(uint8_t* rgb565, size_t cap) {
   if (!rgb565 || cap < 256u * 256u * sizeof(lv_color_t)) return;
   lv_color_t* px = (lv_color_t*)rgb565;
-  const lv_color_t bg = lv_color_hex(0x1A222C), grid = lv_color_hex(0x263241), edge = lv_color_hex(0x2F3D4E);
+  const lv_color_t bg = lv_color_hex(0xDADDE1), grid = lv_color_hex(0xCDD1D6), edge = lv_color_hex(0xC4C9CF);   // 0.4.6: light, like the gray overview
   for (int y = 0; y < 256; ++y)
     for (int x = 0; x < 256; ++x)
       px[y * 256 + x] = (x == 0 || y == 0) ? edge : ((x % 32 == 0 || y % 32 == 0) ? grid : bg);
@@ -1052,9 +1080,9 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
     snprintf(b, sizeof b, "Downloading %s: %u%%", s_c4.nq ? s_c4.q[0].name : "map", (unsigned)(s_dl.have * 100 / s_dl.total));
     t = b;
   } else if (n_placeholder > 0 && installed) {
-    t = "Not downloaded here:\nGo to, or Offline maps";
-  } else if (hi && (s_map_zoom > hi || n_overzoom > 0)) {
-    t = "Max detail for this area";
+    t = "Not downloaded here";
+  } else if (apexux::pastDetail(s_map_zoom, hi) || (hi > apexux::kOverviewMax && n_overzoom > 0)) {
+    t = "Detail limit: enlarged";
   }
   if (t && !(n_placeholder > 0 && !installed)) {
     lv_label_set_text(s_ax_map_hint, t);
@@ -1701,6 +1729,11 @@ static void apexBuildMapsSettings() {
   } else {
     s_ax4_dl_lbl = nullptr;
   }
+  // 0.4.6: the map's own settings
+  {
+    lv_obj_t* c = setCard("Map");
+    apexLocateZoomRow(c);
+  }
   // Installed
   {
     lv_obj_t* c = setCard("On this card");
@@ -2222,6 +2255,7 @@ static void apexSim4Tick() {
   apexSim4Seed();
   if (apexSim41Open(pg)) return;
   if (apexV045SimOpen(pg)) return;
+  if (apexV046SimOpen(pg)) return;
   if (!strcmp(pg, "storage4")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_STORAGE); }
   else if (!strcmp(pg, "maps4") || !strcmp(pg, "map-dl-err")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); }
   else if (!strcmp(pg, "sdlog")) {
@@ -2273,6 +2307,7 @@ static void apexV04Tick() {
   } else { s_ax4_dl_lbl = nullptr; s_ax4_dl_rebuild = false; }
   apexStorageTestTick();
   apexV045Tick();
+  apexV046Tick();
   if (apexSdLogTakeDirty()) apexSdLogSave();   // NVS, never the card
   if (s_ax4_sd_lbl && lv_obj_is_valid(s_ax4_sd_lbl)) {
     char b[600]; apexSd4Text(b, sizeof b); lv_label_set_text(s_ax4_sd_lbl, b);

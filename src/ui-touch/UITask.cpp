@@ -213,6 +213,7 @@ static bool s_city_on_home = false;
 #include "PaperTapHold.h"      // host-tested: when an e-paper frame waits instead of going to the panel
 #include "NotifyAlert.h"       // host-tested: what a new message sounds and buzzes (#730)
 #if APEX_EXTRAS
+#include "ApexUx.h"             // APEX 0.4.6: host-tested map + UX rules
 #include "apex/ApexUiFwd.inc"   // APEX Mesh OS hooks (MIT); implementation: apex/ApexUi.inc
 #endif
 #if defined(DOC_CAPTURE)
@@ -21336,6 +21337,9 @@ static void buildDisplayPage() {
   {
     lv_obj_t* c = setCard("Screen");
     displayBrightnessRow(c);
+#if APEX_EXTRAS
+    apexDimRows(c);   // 0.4.6: Auto-dim (off by default) + Dim after
+#endif
     const uint8_t timeout_index = touchPrefsScreenTimeoutIndex(g_lv.task ? g_lv.task->getScreenTimeoutSecs() : 30);
     g_set_modal.screen_to_slider = setSliderRow(c, "Screen timeout", "", 0, TOUCH_SCREEN_TIMEOUT_COUNT - 1,
                                                 timeout_index, screenTimeoutSliderChangedCb,
@@ -42315,7 +42319,11 @@ static bool loadTileJpeg(uint8_t z, int32_t x, int32_t y,
 // ask the card or the cache for the same absent file again. freeMapTiles() clears it
 // (every source change goes through there), and so does a finished download. 16 holds
 // every ancestor of a 3x3 grid (at most 4 per level); PSRAM, zeroed = empty.
+#if APEX_EXTRAS
+typedef MapOverzoom::MissRing<48> MapOvzMissRing;   // APEX: six levels up, not three
+#else
 typedef MapOverzoom::MissRing<16> MapOvzMissRing;
+#endif
 static MapOvzMissRing* s_map_ovz_miss = (MapOvzMissRing*)psAlloc(sizeof(MapOvzMissRing));
 #if defined(MULTI_TRANSPORT_COMPANION)
 static uint16_t s_map_ovz_miss_ok = 0;   // s_tile_fetch_ok when the ring was last known good
@@ -42347,6 +42355,9 @@ static int mapOverzoomInto(uint8_t z, int32_t x, int32_t y, uint8_t* buf, size_t
     MapOverzoom::Source src;
     if (!MapOverzoom::ancestor(z, x, y, k, src)) break;
     if (src.z < k_map_zoom_min) break;
+#if APEX_EXTRAS
+    if (!apexux::overzoomSourceOk(z, src.z)) break;   // never the overview past z7: the light pattern
+#endif
     if (s_map_ovz_miss->has(src.z, src.x, src.y)) continue;
     uint8_t* enc = nullptr;
     size_t elen = 0;
@@ -42868,8 +42879,15 @@ static void renderMapTiles() {
     int dw = 0, dh = 0;
     uint8_t* rgb = nullptr;
     uint8_t  ovz = 0;
+#if APEX_EXTRAS
+    s_ax_pm_gray = false;
+    const bool ax_loaded = loadTileJpeg(s_map_zoom, wanted[i].tx, wanted[i].ty, &jpeg, &jlen, &repairable_cache);
+    const bool ax_gray = ax_loaded && apexTileGray(s_map_zoom);   // 0.4.6: the overview, gray
+    if (!ax_loaded) {
+#else
     if (!loadTileJpeg(s_map_zoom, wanted[i].tx, wanted[i].ty,
                       &jpeg, &jlen, &repairable_cache)) {
+#endif
 #if defined(ESP32) && defined(MULTI_TRANSPORT_COMPANION)
       // Tile not on disk — queue an OSM download if Wi-Fi is up. No-op
       // when offline; if/when Wi-Fi comes up later, the next render
@@ -42918,6 +42936,9 @@ static void renderMapTiles() {
       ++n_missing;
       continue;   // decode failed; buffer kept for reuse
     }
+#if APEX_EXTRAS
+    if (ax_gray && !ovz) apexGrayPixels((lv_color_t*)rgb, dw * dh);
+#endif
     // Night mode: invert the decoded RGB565 in place (render-only — the on-disk
     // tile is untouched). ~p flips all three channels; light maps go dark.
     if (s_map_night) {
@@ -44005,6 +44026,17 @@ static void renderMapMarkers() {
   }
 
   // ---- Self marker — crosshair (on top of the links).
+#if APEX_EXTRAS
+  // 0.4.6: with a live fix, the blue dot (heading arrow, accuracy circle). Without one the
+  // gray mark / last fix (apexSelfDrawMarkers) is the only "me": no white crosshair.
+  if (self_has && self_sx >= -10 && self_sx < k_map_canvas_w + 10 && self_sy >= -10 && self_sy < k_map_canvas_h + 10 &&
+      g_lv.task && g_lv.task->getGpsFix()) {
+    MapMarker& m = s_map_markers[0];
+    m.mesh_idx = -1;
+    m.obj = apexBlueDot(parent, self_sx, self_sy);
+  }
+  if (false)
+#endif
   if (self_has &&
       self_sx >= -10 && self_sx < k_map_canvas_w + 10 &&
       self_sy >= -10 && self_sy < k_map_canvas_h + 10) {
@@ -45819,6 +45851,9 @@ static void mapCanvasEventCb(lv_event_t* e) {
     }
     return;
   }
+#if APEX_EXTRAS
+  apexFollowManual();   // 0.4.6: a drag ends Follow; Re-center shows
+#endif
   double start_wx, start_wy;
   latLonToWorldPx(s_map_pan_start_lat, s_map_pan_start_lon, s_map_zoom,
                   &start_wx, &start_wy);
@@ -45930,6 +45965,13 @@ static void mapZoomValFlash() {
   // Anchored to the slider at build time, which is hidden here. Re-anchor to the
   // "+" button so it tracks the column: the buttons are placed with plain
   // set_pos and no status-bar offset, so a hand-computed y would sit low.
+#if APEX_EXTRAS
+  if (s_map_btn_zoomin && lv_obj_is_valid(s_map_btn_zoomin)) {   // 0.4.6: the buttons are bottom-left
+    if (apexux::pastDetail(s_map_zoom, apexAreaMaxZoom()))
+      lv_label_set_text_fmt(s_map_zoom_val, "zoom %d - detail limit, enlarged", (int)s_map_zoom);
+    lv_obj_align_to(s_map_zoom_val, s_map_btn_zoomin, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
+  } else
+#endif
   if (s_map_btn_zoomin && lv_obj_is_valid(s_map_btn_zoomin))
     lv_obj_align_to(s_map_zoom_val, s_map_btn_zoomin, LV_ALIGN_OUT_LEFT_MID, -6, 0);
   else
@@ -46025,6 +46067,9 @@ static void mapZoomStep(bool zoom_in) {
   const uint8_t want = zoom_in ? (uint8_t)(s_map_zoom + 1) : (uint8_t)(s_map_zoom - 1);
 #endif
   s_map_zoom = want;
+#if APEX_EXTRAS
+  apexFollowManual();   // 0.4.6: a zoom by hand ends Follow (Re-center brings it back)
+#endif
 #if defined(TLORA_PAGER)
   mapZoomDeferred();   // preview now, render once the zooming stops
 #else
@@ -46127,6 +46172,13 @@ static void mapZoomToggleCb(lv_event_t* e) {
 // one slot (the "+/-" slider toggle) in slider mode or two (+ / -) in buttons mode,
 // so the buttons below shift down accordingly.
 static void mapZoomControlsApply() {
+#if APEX_EXTRAS
+  // 0.4.6: big [+] / [-] in the bottom-left corner, no slider; gear, Locate, contacts on the right.
+  s_map_zoom_buttons = true;
+  apexZoomButtonsPlace();
+  apexRightColumnPlace();
+  return;
+#endif
   const int X = k_map_canvas_w - 32 - 4;
   const int H = 32;
   auto show = [&](lv_obj_t* b, int yy) { if (b) { lv_obj_set_pos(b, X, yy); lv_obj_clear_flag(b, LV_OBJ_FLAG_HIDDEN); } };
@@ -46168,6 +46220,8 @@ static void mapRecenterCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   if (!g_lv.task) return;
 #if APEX_EXTRAS
+  apexLocate(false);   // 0.4.6: Locate = centre on me + Locate zoom + Follow on
+  return;
   if (!g_lv.task->getGpsFix()) {   // no fix: the mark, the last fix, the region (never 0,0)
     s_map_center_lat = s_map_center_lon = 0.0;
     apexMapChooseView();
@@ -46187,6 +46241,10 @@ static void mapRecenterCb(lv_event_t* e) {
 static void mapAutoFollowTick() {
   if (!s_map_follow || !g_lv.task) return;
   if (s_map_pick_active) return;   // the user is placing the centre by hand
+#if APEX_EXTRAS
+  if (s_map_panning) return;       // a finger is on the map
+  if (!g_lv.task->getGpsFix()) return;   // 0.4.6: only a live fix moves the map
+#endif
 #if defined(HAS_M9_KEYBOARD)
   if (s_m9_map_pan) return;   // Map-key pan mode owns the center; follow resumes when pan exits
 #endif
@@ -63978,8 +64036,16 @@ static void openControlCenter() {
 #if !defined(HAS_TDECK_PRO)
   // Keep one centered sun icon for all modes (#414); Display settings shows
   // the selected Night/Day and High contrast state explicitly.
+#if APEX_EXTRAS
+  // 0.4.6: the sun is the THEME (day / night colors), not the brightness: say so under it.
+  ccToggle(row, UI_ICON_SUN, TR("Theme"), s_theme_mode != TOUCH_THEME_NIGHT,
+           ccThemeCb, tw, th, CAT_THEME, s_theme_mode == TOUCH_THEME_NIGHT ? "night" : "day", CC_NAV_THEME);
+  ccToggle(row, UI_ICON_TIMER, "Auto-dim", apexAutoDimOn(), apexCcAutoDimCb, tw, th, CAT_DISPLAY,
+           apexAutoDimOn() ? "dim" : "no dim");
+#else
   ccToggle(row, UI_ICON_SUN, TR("Theme"), s_theme_mode != TOUCH_THEME_NIGHT,
            ccThemeCb, tw, th, CAT_THEME, nullptr, CC_NAV_THEME);
+#endif
 #endif
 #if CAP_KEYBOARD
   // Keyboard-backlight chip: the keyboard glyph WITH its off/on/auto mode word beneath it,
@@ -64006,8 +64072,13 @@ static void openControlCenter() {
   // All boards; the time window lives in Settings > Sound.
   {
     const bool dnd_on = s_quiet_manual;
+#if APEX_EXTRAS
+    ccToggle(row, UI_ICON_MOON, TR("DND"), dnd_on, ccDndCb, tw, th,
+             CAT_SOUND, "silent", CC_NAV_DND);   // 0.4.6: the moon is Do Not Disturb, not a dim
+#else
     ccToggle(row, UI_ICON_MOON, TR("DND"), dnd_on, ccDndCb, tw, th,
              CAT_SOUND, nullptr, CC_NAV_DND);
+#endif
   }
 #if CAP_ANTENNA_SELECT
   {
@@ -67045,6 +67116,7 @@ static void drawerStepCb(lv_event_t* e) {
 #include "apex/ApexV04.inc"  // APEX Mesh OS 0.4: offline-first maps by region, storage, time, wizard (MIT)
 #include "apex/ApexV041.inc" // APEX Mesh OS 0.4.1: time zone banner, GPS states, lock screen (MIT)
 #include "apex/ApexV045.inc" // APEX Mesh OS 0.4.5: the offline map with no GPS, the overview map (MIT)
+#include "apex/ApexV046.inc" // APEX Mesh OS 0.4.6: gray overview, zoom to 19, Locate/Follow, brightness, privacy chip (MIT)
 static void openAppDrawer() {
   if (apexHomeEnabled() && !s_apex_wada_drawer) apexRenderHome();   // APEX tiles take the drawer's place
   else renderAppDrawer(true);
@@ -71882,7 +71954,11 @@ static void hwGpsUpdate(int i) {
   }
   hwCardSet(i, a, nullptr, b, fix ? 0xFFFFFFFFu : COLOR_SUB);
 }
+#if APEX_EXTRAS
+static void hwGpsTap(int, lv_event_t*) { apexGpsDetailsOpen(); }   // 0.4.6: GPS details, not the map
+#else
 static void hwGpsTap(int, lv_event_t*) { goToTab(MAP_TAB_INDEX); }
+#endif
 static bool hwGpsAvail(uint8_t) { return CAP_GPS != 0; }
 
 // ---- Battery --------------------------------------------------------------------------
@@ -85100,6 +85176,9 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   { const uint8_t pz = touchPrefsGetMapZoom();    // restore the last user-set map zoom
     if (pz >= k_map_zoom_min && pz <= k_map_zoom_max) s_map_zoom = pz; }
   s_map_zoom_buttons = touchPrefsGetMapZoomButtons();   // map zoom control: slider (default) vs +/- buttons
+#if APEX_EXTRAS
+  s_map_zoom_buttons = true;   // 0.4.6: always the two big buttons
+#endif
   s_home_is_drawer   = touchPrefsGetHomeIsDrawer();     // Home tab default: the widgets (default) vs app drawer
 #if APEX_EXTRAS
   apexInit();   // APEX prefs (APEX tiles make Home open on the grid); the tick starts once LVGL is up
@@ -87984,8 +88063,12 @@ static void ssaverStart(uint32_t now, bool preview) {
   s_ssaver_keys = 0;
 #if defined(HAS_CC_BRIGHTNESS)
   // Dimmed: it is ambient, mostly black, and often on a desk at night.
+#if APEX_EXTRAS
+  s_ssaver_saved_bright = 0;   // 0.4.6: apexBrightTick owns the dim (only with Auto-dim on) and the restore
+#else
   s_ssaver_saved_bright = s_brightness_pct;
   applyBrightness(s_brightness_pct > 40 ? 40 : s_brightness_pct);
+#endif
 #endif
 }
 
@@ -91499,6 +91582,13 @@ void UITask::loop() {
       setCpuForScreen(false);
     }
   }
+#endif
+#if APEX_EXTRAS
+#if CAP_SCREENSAVER
+  apexBrightTick(now, _screen_off, s_ssaver_on, _last_input_ms);   // 0.4.6: wake always restores the saved brightness
+#else
+  apexBrightTick(now, _screen_off, false, _last_input_ms);
+#endif
 #endif
 
 #if defined(HAS_TDECK_KEYBOARD) || defined(HAS_M9_KEYBOARD)   // notify-flash (and so the notify wake): T-Deck + M9

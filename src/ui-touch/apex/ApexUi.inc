@@ -105,7 +105,9 @@ static void apexRowBadge(lv_obj_t* row, bool channel, const char* thread_name, l
   lv_obj_align(b, LV_ALIGN_LEFT_MID, av_x + av_size - 11, av_size / 2 - 7);
 }
 
-// The pill in an open chat: "Private" (lock) or "Public: anyone can read" (warning).
+// 0.4.6: the privacy chip in the chat HEADER (was a big pill over the messages): a small
+// "Public" (amber) / "Private" (green lock) / "Hashtag" (amber) next to "N nodes heard today".
+// Tap it: what it means. It never covers a message.
 static lv_obj_t* s_apex_pill = nullptr;
 static lv_obj_t* s_apex_pill_parent = nullptr;
 static int       s_apex_pill_state = -1;
@@ -115,9 +117,17 @@ static void apexPillDrop() {
   s_apex_pill_parent = nullptr;
   s_apex_pill_state = -1;
 }
+static void apexPillTapCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED || !g_lv.task) return;
+  const apexux::Chip c = apexux::privacyChip(s_apex_pill_state);
+  g_lv.task->showAlert(c.help, 4500);
+}
 static void apexPillSync() {
   LvChatPanel* p = g_lv.dm.detail_open ? &g_lv.dm : g_lv.ch.detail_open ? &g_lv.ch : nullptr;
-  if (!p || !p->overlay || !lv_obj_is_valid(p->overlay) || !g_lv.task || !g_lv.task->hasActiveThread()) {
+  lv_obj_t* host = g_statusbar.root;
+  lv_obj_t* sub = g_statusbar.chat_sub;
+  if (!p || !p->overlay || !lv_obj_is_valid(p->overlay) || !g_lv.task || !g_lv.task->hasActiveThread() ||
+      !host || !sub || !lv_obj_is_valid(sub)) {
     if (s_apex_pill) apexPillDrop();
     return;
   }
@@ -132,38 +142,63 @@ static void apexPillSync() {
       pub = apexChannelIsPublic(tname, &k);
     state = pub == 0 ? 1 : (k == apex::ChannelKeyKind::NameDerived ? 3 : 2);
   }
-  if (s_apex_pill && lv_obj_is_valid(s_apex_pill) && s_apex_pill_parent == p->overlay && state == s_apex_pill_state) return;
-  apexPillDrop();
-  lv_obj_t* pill = lv_obj_create(p->overlay);
-  lv_obj_remove_style_all(pill);
-  lv_obj_add_flag(pill, LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_IGNORE_LAYOUT);
-  lv_obj_clear_flag(pill, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-  lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_column(pill, 3, LV_PART_MAIN);
-  lv_obj_set_style_pad_hor(pill, 6, LV_PART_MAIN);
-  lv_obj_set_style_pad_ver(pill, 1, LV_PART_MAIN);
-  lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-  const bool pub = state >= 2;
-  const uint32_t col = pub ? AX_AMBER : AX_GREEN;
-  lv_obj_set_style_bg_color(pill, lv_color_hex(AX_BG), LV_PART_MAIN);
-  lv_obj_set_style_bg_opa(pill, 215, LV_PART_MAIN);
-  lv_obj_set_style_border_color(pill, lv_color_hex(col), LV_PART_MAIN);
-  lv_obj_set_style_border_width(pill, 1, LV_PART_MAIN);
-  lv_obj_t* ic = lv_label_create(pill);
-  lv_label_set_text(ic, pub ? UI_ICON_CIRCLE_ALERT : UI_ICON_LOCK);
-  lv_obj_set_style_text_font(ic, &ui_icons_16, LV_PART_MAIN);
-  lv_obj_set_style_text_color(ic, lv_color_hex(col), LV_PART_MAIN);
-  lv_obj_t* tx = lv_label_create(pill);
-  static const char* const kTxt[4] = { "Private (E2E)", "Private key", "Public: anyone can read", "Hashtag: anyone can read" };
-  lv_label_set_text(tx, kTxt[state]);
-  lv_obj_set_style_text_font(tx, &g_font_12, LV_PART_MAIN);
-  lv_obj_set_style_text_color(tx, lv_color_hex(col), LV_PART_MAIN);
-  lv_obj_align(pill, LV_ALIGN_TOP_RIGHT, -4, statusBarCurH() + 3);
-  s_apex_pill = pill;
-  s_apex_pill_parent = p->overlay;
-  s_apex_pill_state = state;
+  // Right after the subtitle text ("N nodes heard today"); on a bar too short for a subtitle,
+  // right after the chat's name. Its width follows the text, not the label box.
+  const char* st = lv_label_get_text(sub);
+  lv_obj_update_layout(sub);
+  lv_area_t sa;
+  lv_obj_get_coords(sub, &sa);
+  // The T-Deck's one-row header clips the subtitle (it sits below the bar): then after the name.
+  const bool sub_shown = st && st[0] && !lv_obj_has_flag(sub, LV_OBJ_FLAG_HIDDEN) && sa.y2 <= statusBarCurH();
+  lv_obj_t* anchor = sub_shown ? sub : g_statusbar.left_label;
+  if (!anchor || !lv_obj_is_valid(anchor)) anchor = sub;
+  if (!(s_apex_pill && lv_obj_is_valid(s_apex_pill) && s_apex_pill_parent == anchor && state == s_apex_pill_state)) {
+    apexPillDrop();
+    const apexux::Chip c = apexux::privacyChip(state);
+    const uint32_t col = c.warn ? AX_AMBER : AX_GREEN;
+    // A child of the label it follows: the bar re-aligns its own children on every refresh.
+    lv_obj_add_flag(anchor, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_t* pill = lv_obj_create(anchor);
+    lv_obj_remove_style_all(pill);
+    lv_obj_add_flag(pill, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(pill, NAV_SKIP_FLAG);
+    lv_obj_set_ext_click_area(pill, 6);
+    lv_obj_set_size(pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(pill, 2, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(pill, 4, LV_PART_MAIN);
+    lv_obj_set_style_pad_ver(pill, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_border_color(pill, lv_color_hex(col), LV_PART_MAIN);
+    lv_obj_set_style_border_width(pill, 1, LV_PART_MAIN);
+    lv_obj_add_event_cb(pill, apexPillTapCb, LV_EVENT_CLICKED, nullptr);
+    if (!c.warn) {
+      lv_obj_t* ic = lv_label_create(pill);
+      lv_label_set_text(ic, UI_ICON_LOCK);
+      lv_obj_set_style_text_font(ic, &ui_icons_16, LV_PART_MAIN);
+      lv_obj_set_style_text_color(ic, lv_color_hex(col), LV_PART_MAIN);
+      lv_obj_set_style_transform_zoom(ic, 192, LV_PART_MAIN);
+    }
+    lv_obj_t* tx = lv_label_create(pill);
+    lv_label_set_text(tx, c.text);
+    lv_obj_set_style_text_font(tx, &g_font_12, LV_PART_MAIN);
+    lv_obj_set_style_text_color(tx, lv_color_hex(col), LV_PART_MAIN);
+    s_apex_pill = pill;
+    s_apex_pill_parent = anchor;
+    s_apex_pill_state = state;
+  }
+  lv_obj_update_layout(anchor);
+  const lv_font_t* f = lv_obj_get_style_text_font(anchor, LV_PART_MAIN);
+  lv_point_t sz;
+  lv_txt_get_size(&sz, lv_label_get_text(anchor), f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  const lv_coord_t tw = LV_MIN(sz.x, lv_obj_get_width(anchor));
+  lv_obj_update_layout(s_apex_pill);
+  const lv_coord_t ph = lv_obj_get_height(s_apex_pill);
+  const lv_coord_t line_h = lv_font_get_line_height(f);
+  lv_obj_set_pos(s_apex_pill, tw + 6, (line_h - ph) / 2);
+  lv_obj_move_foreground(s_apex_pill);
 }
 
 // One-time warning before the first public send.

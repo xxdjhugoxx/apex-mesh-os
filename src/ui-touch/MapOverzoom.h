@@ -14,7 +14,11 @@
 namespace MapOverzoom {
 
 constexpr int kTile     = 256;   // tile side, px
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+constexpr int kMaxDepth = 6;     // APEX: a z13 state pack reaches the UI's z19 (up to 64x)
+#else
 constexpr int kMaxDepth = 3;     // levels up we look: 2x, 4x, 8x
+#endif
 
 struct Source {
   uint8_t z;        // ancestor zoom

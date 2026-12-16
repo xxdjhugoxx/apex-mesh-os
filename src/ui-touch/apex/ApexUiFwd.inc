@@ -111,3 +111,25 @@ static bool s_ax_pick_mark = false;           // the pick bar was opened by "Mar
 #if defined(WADA_WEB)
 static bool apexV045SimOpen(const char* pg);
 #endif
+
+// 0.4.6: map + UX (apex/ApexV046.inc)
+static bool s_ax_pm_gray = false;             // the last tile came from the overview archive
+static bool apexTileGray(uint8_t z);
+static void apexGrayPixels(lv_color_t* px, int n);
+static void apexFollowManual();
+static void apexLocate(bool keep_zoom);
+static void apexZoomButtonsPlace();
+static void apexRightColumnPlace();
+static void apexMapControls6(lv_obj_t* parent);
+static lv_obj_t* apexBlueDot(lv_obj_t* parent, int sx, int sy);
+static uint8_t apexAreaMaxZoom();
+static void apexBrightTick(uint32_t now, bool screen_off, bool ssaver_on, uint32_t last_input_ms);
+static void apexDimRows(lv_obj_t* card);
+static void apexCcAutoDimCb(lv_event_t* e);
+static bool apexAutoDimOn();
+static void apexLocateZoomRow(lv_obj_t* card);
+static void apexGpsDetailsOpen();
+static void apexV046Tick();
+#if defined(WADA_WEB)
+static bool apexV046SimOpen(const char* pg);
+#endif

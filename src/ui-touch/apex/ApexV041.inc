@@ -291,7 +291,7 @@ static void apexGpsGlyphAttach(lv_obj_t* lbl) {
 static void apexSbGpsTapCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   if (g_lv.task && g_lv.task->isManualLock()) return;
-  openSettingsCategory(CAT_GPS);
+  apexGpsDetailsOpen();   // 0.4.6: GPS details (its GPS settings button opens Settings > GPS)
 }
 // Called once the bar's GPS label exists.
 static void apexSbGpsSetup(lv_obj_t* icon) {

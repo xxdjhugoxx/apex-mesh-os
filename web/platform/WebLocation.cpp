@@ -82,8 +82,10 @@ void WebLocationProvider::begin() {
 #else
   // Native: a fixed position for development, e.g. WADA_GPS="51.05,3.72".
   if (const char* e = getenv("WADA_GPS")) {
-    double la = 0, lo = 0;
-    if (sscanf(e, "%lf,%lf", &la, &lo) == 2) wadaHostLocationFix(la, lo, 0, NAN, NAN, NAN, 0);
+    // APEX: optionally ",acc_m,speed_mps,heading_deg" too (the map's accuracy circle and heading arrow).
+    double la = 0, lo = 0, acc = 0, spd = NAN, hdg = NAN;
+    const int got = sscanf(e, "%lf,%lf,%lf,%lf,%lf", &la, &lo, &acc, &spd, &hdg);
+    if (got >= 2) wadaHostLocationFix(la, lo, got >= 3 ? acc : 0, NAN, got >= 4 ? spd : NAN, got >= 5 ? hdg : NAN, 0);
   }
 #endif
 }

@@ -13,6 +13,7 @@
 //  - One position store: the hand-set mark (NVS "apex" man*). Settings > Profile shows and edits
 //    the same position (its "Share location in advert" switch still decides what adverts carry).
 #include "../ApexMapView.h"
+static int apexLongPressDownloadItem(ActItem* it, double lat, double lon);   // 0.4.6 (ApexV046.inc)
 
 static constexpr const char* kAxOverviewId = "overview";
 
@@ -148,8 +149,7 @@ static int apexMapChooseView() {
 
 static void apexMapGoTo(double lat, double lon, uint8_t zoom) {
   if (!apexmap::valid(lat, lon)) return;
-  s_map_follow = false;
-  if (s_map_follow_btn) lv_obj_clear_state(s_map_follow_btn, LV_STATE_CHECKED);
+  apexFollowManual();   // 0.4.6: a jump ends Follow; Re-center brings it back
   s_map_center_lat = lat;
   s_map_center_lon = lon;
   if (zoom) s_map_zoom = LV_MAX(k_map_zoom_min, LV_MIN(k_map_zoom_max, zoom));
@@ -289,10 +289,11 @@ static void apexPinHereDo() {
 static void apexLongPressMenu() {
   static char title[48];
   snprintf(title, sizeof title, "%.5f, %.5f", s_ax_lp_lat, s_ax_lp_lon);
-  ActItem it[2];
+  ActItem it[3];
   int n = 0;
   if (!apexGpsLive()) it[n++] = {LV_SYMBOL_HOME, "I'm here (set by hand)", apexImHereDo, false};
   it[n++] = {LV_SYMBOL_PLUS, "Drop a pin here", apexPinHereDo, false};
+  n += apexLongPressDownloadItem(&it[n], s_ax_lp_lat, s_ax_lp_lon);   // 0.4.6: a gray area: download its state
   openActionList(title, it, n);
 }
 
@@ -388,6 +389,7 @@ static void apexMapControls(lv_obj_t* parent) {
   for (lv_obj_t* o : {s_ax_goto_btn, s_ax_mark_btn, s_ax_gps_chip}) if (pick) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
   if (!pick) lv_obj_clear_flag(s_ax_goto_btn, LV_OBJ_FLAG_HIDDEN);
   for (lv_obj_t* o : {s_ax_goto_btn, s_ax_mark_btn, s_ax_gps_chip}) lv_obj_move_foreground(o);
+  apexMapControls6(parent);   // 0.4.6: zoom bottom-left, Re-center bottom-right
 }
 
 // ---- the overview comes with the maps: queue it when a region is on the card without it ----
