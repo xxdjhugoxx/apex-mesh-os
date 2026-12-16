@@ -63,13 +63,24 @@ def cover_rings(rings, z, buffer=1):
             for i in range(k + 1):
                 t = i / k
                 tiles.add((lon2x(x0 + (x1 - x0) * t, z), lat2y(y0 + (y1 - y0) * t, z)))
-    xs = [p[0] for r in rings for p in r]
+    # Interior: tiles whose centre is inside (even-odd), one scanline per tile row at the centre latitude.
+    # Same test as point_in_rings() on every tile centre, but fast enough for a whole state at z14.
     ys = [p[1] for r in rings for p in r]
-    x0, x1 = lon2x(min(xs), z), lon2x(max(xs), z)
-    y0, y1 = lat2y(max(ys), z), lat2y(min(ys), z)
-    for x in range(x0, x1 + 1):
-        for y in range(y0, y1 + 1):
-            if (x, y) not in tiles and point_in_rings(*tile_center(x, y, z), rings):
+    n = 1 << z
+    edges = [(ring[i], ring[i - 1]) for ring in rings for i in range(len(ring))]
+    for y in range(lat2y(max(ys), z), lat2y(min(ys), z) + 1):
+        lat = tile_center(0, y, z)[1]
+        xs = []
+        for (xi, yi), (xj, yj) in edges:
+            if (yi > lat) != (yj > lat):
+                xs.append((xj - xi) * (lat - yi) / (yj - yi) + xi)
+        xs.sort()
+        for k in range(0, len(xs) - 1, 2):
+            # centre lon of tile x = (x + 0.5) / n * 360 - 180; point_in_rings() counts edges with lon < crossing,
+            # so a centre is inside when xs[k] <= lon < xs[k+1]
+            a = (xs[k] + 180.0) / 360.0 * n - 0.5
+            b = (xs[k + 1] + 180.0) / 360.0 * n - 0.5
+            for x in range(max(0, math.ceil(a)), min(n - 1, math.ceil(b) - 1) + 1):
                 tiles.add((x, y))
     if buffer:
         n = 1 << z

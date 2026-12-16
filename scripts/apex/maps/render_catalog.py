@@ -53,7 +53,11 @@ def main():
     cat = catmod.load_catalog(a.catalog)
     want = set(filter(None, a.only.split(",")))
     regions = [r for r in cat["regions"] if not want or r["id"] in want or r["level"] in want]
-    regions.sort(key=lambda r: (LEVEL_ORDER[r["level"]], r["id"]))
+    ids = [w for w in a.only.split(",") if w]
+    if ids and all(any(r["id"] == w for r in cat["regions"]) for w in ids):
+        regions.sort(key=lambda r: ids.index(r["id"]))          # ids only: render in the order given
+    else:
+        regions.sort(key=lambda r: (LEVEL_ORDER[r["level"]], r["id"]))
     out_dir = os.path.join(a.work, "packs-v4")
     os.makedirs(out_dir, exist_ok=True)
     lock = threading.Lock()
@@ -109,18 +113,24 @@ def main():
             print("  failed %d/%d/%d %s" % (z, x, y, err), flush=True)
 
         order = [(z, x, y) for z in sorted(tiles) for (x, y) in sorted(tiles[z])]
+        step = 20000                                  # in chunks: a whole state queued at once is GBs of futures
         with cf.ThreadPoolExecutor(a.threads) as ex:
-            for i, _ in enumerate(ex.map(one, order)):
-                if i % 5000 == 0 and i:
-                    el = time.time() - t0
-                    print("  %d/%d rendered=%d cached=%d failed=%d %.0fs" % (i, total, stats[0], stats[1], stats[2], el), flush=True)
+            for c0 in range(0, len(order), step):
+                list(ex.map(one, order[c0:c0 + step]))
+                el = time.time() - t0
+                print("  %d/%d rendered=%d cached=%d failed=%d %.0fs" % (min(c0 + step, total), total, stats[0], stats[1], stats[2], el), flush=True)
         if stats[2]:
             print("  %d tiles failed: pack not written (run again)" % stats[2], flush=True); continue
 
-        def gen():
-            for z, x, y in order:
+        def loader(z, x, y):
+            def rd():
                 with open(os.path.join(cache, str(z), str(x), "%d.png" % y), "rb") as f:
-                    yield z, x, y, f.read()
+                    return f.read()
+            return rd
+
+        def gen():                                    # data read lazily, in PMTiles order, by the writer
+            for z, x, y in order:
+                yield z, x, y, loader(z, x, y)
         meta = {"name": reg["name"], "apex_id": reg["id"], "level": reg["level"], "format": "png",
                 "type": "baselayer", "attribution": ATTRIBUTION, "style": sid,
                 "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}

@@ -84,12 +84,16 @@ def _directories(entries, root_cap=16384 - 127, leaf_size=4096):
 
 
 def write(path, tiles, meta, bounds, center_zoom, root_cap=16384 - 127, leaf_size=4096):
-    """tiles: iterable of (z, x, y, png_bytes). bounds: (w, s, e, n) degrees. Returns stats."""
+    """tiles: iterable of (z, x, y, png_bytes or a function returning them). bounds: (w, s, e, n) degrees.
+    Tile data goes through a temporary file beside `path`, so a whole state never sits in RAM. Returns stats."""
+    import os, tempfile, shutil
     items = sorted(((zxy_to_id(z, x, y), z, data) for z, x, y, data in tiles), key=lambda t: t[0])
-    data_buf = io.BytesIO()
+    data_buf = tempfile.TemporaryFile(dir=os.path.dirname(os.path.abspath(path)))
     by_hash, entries = {}, []
     minz, maxz, addressed = 99, 0, 0
     for tid, z, data in items:
+        if callable(data):
+            data = data()
         minz, maxz = min(minz, z), max(maxz, z); addressed += 1
         h = hashlib.sha1(data).digest()
         if h in by_hash:
@@ -103,7 +107,7 @@ def write(path, tiles, meta, bounds, center_zoom, root_cap=16384 - 127, leaf_siz
             entries.append((tid, off, ln, 1))
     root, leaves = _directories(entries, root_cap, leaf_size)
     meta_bytes = gzip.compress(json.dumps(meta, separators=(",", ":")).encode(), mtime=0)
-    tile_data = data_buf.getvalue()
+    tile_len = data_buf.tell()
     root_off = 127
     meta_off = root_off + len(root)
     leaf_off = meta_off + len(meta_bytes)
@@ -111,15 +115,16 @@ def write(path, tiles, meta, bounds, center_zoom, root_cap=16384 - 127, leaf_siz
     w, s, e, n = bounds
     hdr = b"PMTiles" + bytes([3])
     hdr += struct.pack("<QQQQQQQQ", root_off, len(root), meta_off, len(meta_bytes), leaf_off, len(leaves),
-                       data_off, len(tile_data))
+                       data_off, tile_len)
     hdr += struct.pack("<QQQ", addressed, len(entries), len(by_hash))
     hdr += bytes([1, 2, 1, 2, minz if items else 0, maxz])      # clustered, gzip dirs, raw tiles, png
     hdr += struct.pack("<iiii", int(w * 1e7), int(s * 1e7), int(e * 1e7), int(n * 1e7))
     hdr += bytes([center_zoom]) + struct.pack("<ii", int((w + e) / 2 * 1e7), int((s + n) / 2 * 1e7))
     assert len(hdr) == 127
     with open(path + ".part", "wb") as f:
-        f.write(hdr); f.write(root); f.write(meta_bytes); f.write(leaves); f.write(tile_data)
-    import os
+        f.write(hdr); f.write(root); f.write(meta_bytes); f.write(leaves)
+        data_buf.seek(0); shutil.copyfileobj(data_buf, f, 1 << 20)
+    data_buf.close()
     os.replace(path + ".part", path)
-    return {"tiles": addressed, "unique": len(by_hash), "entries": len(entries), "bytes": data_off + len(tile_data),
+    return {"tiles": addressed, "unique": len(by_hash), "entries": len(entries), "bytes": data_off + tile_len,
             "minzoom": minz, "maxzoom": maxz}
