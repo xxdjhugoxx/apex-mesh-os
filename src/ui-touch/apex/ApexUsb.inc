@@ -98,6 +98,7 @@ static void apexUsbScreenOpen() {
   lv_label_set_long_mode(s_usb_status, LV_LABEL_LONG_WRAP);
   lv_obj_set_width(s_usb_status, w - 24);
   lv_obj_set_style_text_font(s_usb_status, &g_font_14, LV_PART_MAIN);
+  lv_obj_set_style_text_color(s_usb_status, lv_color_hex(0xE6EDF3), LV_PART_MAIN);   // 0.4.7: was the theme default (dark on dark)
   lv_obj_set_pos(s_usb_status, 12, 38);
   lv_obj_t* st = lv_label_create(s);
   lv_label_set_long_mode(st, LV_LABEL_LONG_WRAP);
