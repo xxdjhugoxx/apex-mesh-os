@@ -24,7 +24,12 @@
 #include "../ApexSdLayout.h"
 #include "../ApexSdWrite.h"
 #include "../ApexSdHook.h"
+#include "../ApexFetch.h"
+#include "../ApexUsbDrive.h"
 #include <unistd.h>
+#if APEX_HW
+#include <esp_coexist.h>
+#endif
 #include "../../helpers/ApexTime.h"
 #include "../../helpers/TimeZones.h"
 
@@ -86,6 +91,7 @@ struct ApexSd4 {
   uint64_t maps_bytes = 0;
 };
 static ApexSd4 s_sd4;
+static int s_ax_inst_bad = 0;   // 0.4.5: map files cut short (a copy that was interrupted)
 static apex::Region s_ax_inst[kAxInstMax];   // installed regions (region.txt on the card)
 static uint64_t s_ax_inst_size[kAxInstMax];  // their .pmtiles size on the card
 static volatile int s_ax_inst_n = 0;
@@ -99,7 +105,7 @@ static portMUX_TYPE s_ax_mux = portMUX_INITIALIZER_UNLOCKED;
 static void apexScanInstalled(uint64_t* maps_bytes) {
   static apex::Region tmp[kAxInstMax];
   static uint64_t tmp_sz[kAxInstMax];
-  int n = 0;
+  int n = 0, bad = 0;
   *maps_bytes = 0;
   File d = SD.open("/MAPS");
   if (d && d.isDirectory()) {
@@ -111,19 +117,46 @@ static void apexScanInstalled(uint64_t* maps_bytes) {
       const char* base = strrchr(e.c_str(), '/');
       base = base ? base + 1 : e.c_str();
       if (!apex::idOk(base)) continue;
+      // 0.4.5: the map file decides (a computer may have copied it, with or without region.txt).
       char p[96];
-      snprintf(p, sizeof p, "/MAPS/%s/region.txt", base);
-      File f = SD.open(p, FILE_READ);
-      if (!f) continue;
-      char line[256] = {0};
-      f.read((uint8_t*)line, sizeof line - 1);
-      f.close();
-      if (!apex::parseRegion(line, tmp[n]) || strcmp(tmp[n].id, base)) continue;
       snprintf(p, sizeof p, "/MAPS/%s/%s.pmtiles", base, base);
-      File m = SD.open(p, FILE_READ);
-      if (!m) continue;   // a download that never finished: region.txt is written last
-      tmp_sz[n] = m.size();
-      m.close();
+      int64_t pm_size = -1;
+      bool header_ok = false;
+      PmTiles::Header hd{};
+      {
+        File m = SD.open(p, FILE_READ);
+        if (m) {   // a download that never finished is still a .part: no file of this name
+          pm_size = (int64_t)m.size();
+          uint8_t h[PmTiles::kHeaderBytes];
+          header_ok = m.read(h, sizeof h) == sizeof h && PmTiles::checkArchive(h, sizeof h, (uint64_t)pm_size, hd) == PmTiles::kCheckOk;
+          m.close();
+        }
+      }
+      uint64_t region_bytes = 0;
+      bool have_line = false;
+      snprintf(p, sizeof p, "/MAPS/%s/region.txt", base);
+      {
+        File f = SD.open(p, FILE_READ);
+        if (f) {
+          char line[256] = {0};
+          f.read((uint8_t*)line, sizeof line - 1);
+          f.close();
+          if (apex::parseRegion(line, tmp[n]) && !strcmp(tmp[n].id, base)) { have_line = true; region_bytes = tmp[n].bytes; }
+        }
+      }
+      const apexusb::Folder k = apexusb::classify(pm_size, header_ok, region_bytes);
+      if (k == apexusb::kIncomplete) { ++bad; continue; }
+      if (k != apexusb::kInstalled) continue;
+      if (!have_line) {
+        char line[256];
+        apexusb::syntheticLine(base, (uint64_t)pm_size, hd.min_lon_e7 / 1e7f, hd.min_lat_e7 / 1e7f, hd.max_lon_e7 / 1e7f,
+                               hd.max_lat_e7 / 1e7f, hd.min_zoom, hd.max_zoom, line, sizeof line);
+        if (!apex::parseRegion(line, tmp[n])) {   // no usable bounds in the header: the whole world
+          apexusb::syntheticLine(base, (uint64_t)pm_size, -180, -85, 180, 85, hd.min_zoom, hd.max_zoom, line, sizeof line);
+          if (!apex::parseRegion(line, tmp[n])) continue;
+        }
+      }
+      tmp_sz[n] = (uint64_t)pm_size;
       *maps_bytes += tmp_sz[n];
       ++n;
     }
@@ -133,6 +166,7 @@ static void apexScanInstalled(uint64_t* maps_bytes) {
   memcpy(s_ax_inst, tmp, sizeof(apex::Region) * n);
   memcpy(s_ax_inst_size, tmp_sz, sizeof(uint64_t) * n);
   s_ax_inst_n = n;
+  s_ax_inst_bad = bad;
   ++s_ax_inst_gen;
   portEXIT_CRITICAL(&s_ax_mux);
 }
@@ -212,9 +246,10 @@ struct ApexDl {
 static ApexDl s_dl;
 static bool s_ax4_dl_rebuild = false;
 static volatile bool s_ax_sd_busy = false;   // a download or the card test owns the card (see apexSdBusy)
-static bool apexSdBusy() { return s_ax_sd_busy; }
-static char s_ax_test_msg[112] = "";
+static bool apexSdBusy() { return s_ax_sd_busy || apexUsbOwnsCard(); }   // 0.4.5: the computer has the card
+static char s_ax_test_msg[320] = "";
 static volatile bool s_ax_test_stress = false, s_ax_test_stop = false, s_ax_test_running = false;
+static volatile bool s_ax_test_speed = false;   // 0.4.5: the download speed test instead of the card test
 static volatile bool s_ax_test_done = false;   // the Download card's Pause/Resume/Retry row changed
 
 // The fallback server (a build option, e.g. a home server) is used after the configured one did not answer.
@@ -279,7 +314,7 @@ static void apexFetchCatalog(HTTPClient& http, WiFiClient& cl) {
 // The card is held busy for sdRuntimeLifecycleBusy(): wadamesh's SD health tick must not
 // SD.end() + remount it under our open file (it guards its own firmware and emoji
 // downloads the same way, #734 / #831; 0.4.2's map download was missing from that list).
-static constexpr size_t kAxChunk = 8192;   // one write: 16 sectors, about 20 ms of bus at 4 MHz
+static size_t kAxChunk = 8192;   // one write (0.4.5: 32 KB when internal RAM allows, see apexSdBounceReady)
 static uint8_t* s_ax_bounce = nullptr;     // internal RAM (never PSRAM) for the SD driver
 
 static const char* apexErrnoName(int e) {
@@ -344,7 +379,15 @@ static bool apexSdPut(ApexSdW& w, const uint8_t* p, size_t len) {
   return true;
 }
 static bool apexSdBounceReady() {
-  if (!s_ax_bounce) s_ax_bounce = (uint8_t*)heap_caps_malloc(kAxChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!s_ax_bounce) {
+    // 32 KB (64 sectors, one CMD25) only with plenty of internal RAM left for Wi-Fi/BLE; else 16, else 8.
+    const size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    for (size_t c : { (size_t)32768, (size_t)16384, (size_t)8192 }) {
+      if (c > 8192 && big < c + 48 * 1024) continue;
+      s_ax_bounce = (uint8_t*)heap_caps_malloc(c, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      if (s_ax_bounce) { kAxChunk = c; break; }
+    }
+  }
   if (!s_ax_bounce) apexSdLog("bounce alloc", 0, ENOMEM, kAxChunk, 0, nullptr, 0);
   return s_ax_bounce != nullptr;
 }
@@ -398,6 +441,185 @@ static void apexDlFail(uint8_t why, int err, uint64_t need) {
 }
 
 // Download the region at the head of the queue into /MAPS/<id>/<id>.pmtiles(.part).
+// ---- 0.4.5: parallel download (ApexFetch.h explains why) ----
+// The worker runs the network side: 2-3 keep-alive connections, each fetching one 512 KB piece
+// (HTTP Range) into a PSRAM slot, never blocking. A writer task puts finished pieces on the card
+// in order through the same apexSdPut path (bounce buffer, write hook, recovery) as before.
+static constexpr uint32_t kAxSeg = 512u * 1024u;
+static constexpr int kAxSlotMax = 4, kAxConnMax = 3;
+static volatile bool s_ax_par_off = false;   // a server answered a Range with 200: single stream from now on
+enum : uint8_t { AXS_FREE = 0, AXS_FETCH, AXS_READY };
+struct ApexSlot { uint8_t* buf = nullptr; volatile uint8_t st = AXS_FREE; volatile int piece = -1; volatile uint32_t len = 0; };
+struct ApexPar {
+  ApexSlot slot[kAxSlotMax];
+  int nslot = 0;
+  volatile int next_write = 0;        // the piece the writer needs next
+  volatile int npieces = 0;
+  volatile bool quit = false, werr = false, wdone = false;
+  ApexSdW* w = nullptr;
+  volatile uint64_t written = 0;      // bytes the writer has put on the card (from the run's start)
+};
+static ApexPar s_par;
+
+static void apexParWriter(void*) {
+  ApexPar& p = s_par;
+  while (!p.quit && !p.werr && p.next_write < p.npieces) {
+    ApexSlot* s = nullptr;
+    for (int i = 0; i < p.nslot; ++i) if (p.slot[i].st == AXS_READY && p.slot[i].piece == p.next_write) { s = &p.slot[i]; break; }
+    if (!s) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+    __sync_synchronize();
+    uint32_t done = 0;
+    while (done < s->len && !p.werr) {   // 32 KB at a time: the bus is released between them
+      const uint32_t k = LV_MIN(s->len - done, (uint32_t)(32 * 1024));
+      if (p.w && !apexSdPut(*p.w, s->buf + done, k)) { p.werr = true; break; }   // no file: speed test, discard
+      done += k;
+      p.written += k;
+      if (p.w) s_dl.rec.onProgress(p.w->off);
+    }
+    if (p.werr) break;
+    s->piece = -1;
+    __sync_synchronize();
+    s->st = AXS_FREE;
+    ++p.next_write;
+    if (p.w && !(p.next_write & 1)) p.w->f.flush();   // the directory entry follows every MB: a resume loses little
+  }
+  p.wdone = true;
+  vTaskDelete(nullptr);
+}
+
+struct ApexConn {
+  WiFiClient c;
+  int piece = -1, slot = -1;
+  uint32_t got = 0;
+  uint32_t last_ms = 0;
+  bool in_body = false;
+  char hdr[512];
+  int hl = 0;
+};
+
+// Returns 0 (done, stopped or a network break: the caller resumes from what is on the card),
+// 1 (card write failed), -1 (the server ignores Range: nothing was written, use one stream).
+// [have, end) of a `total`-byte file. w == nullptr: discard (the speed test's network-only run).
+static int apexDlParallel(const char* url, uint64_t total, uint64_t end, ApexSdW* w, uint64_t& have, int conns, int slots) {
+  const bool dl = w != nullptr && end == total;   // the real download: keep s_dl.have current
+  apexfetch::Url u;
+  if (!apexfetch::parseUrl(url, u)) return -1;
+  ApexPar& p = s_par;
+  p.~ApexPar(); new (&p) ApexPar();
+  p.nslot = slots;
+  for (int i = 0; i < slots; ++i) {
+    p.slot[i].buf = (uint8_t*)heap_caps_malloc(kAxSeg, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p.slot[i].buf) { for (int k = 0; k < i; ++k) heap_caps_free(p.slot[k].buf); return -1; }
+  }
+  apexfetch::Pieces pc;
+  pc.init(have, end, kAxSeg);
+  p.npieces = pc.count();
+  p.w = w;
+  static ApexConn* cs = nullptr;   // WiFiClient objects live across runs (PSRAM, made once)
+  if (!cs) { void* m = heap_caps_malloc(sizeof(ApexConn) * kAxConnMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); if (m) cs = new (m) ApexConn[kAxConnMax]; }
+  if (!cs) { for (int i = 0; i < slots; ++i) heap_caps_free(p.slot[i].buf); return -1; }
+  for (int i = 0; i < conns; ++i) { cs[i].piece = -1; cs[i].in_body = false; cs[i].hl = 0; }
+  TaskHandle_t wt = nullptr;
+  xTaskCreatePinnedToCore(apexParWriter, "axsdw", 4096, nullptr, uxTaskPriorityGet(nullptr), &wt, 1);
+  if (!wt) { for (int i = 0; i < slots; ++i) heap_caps_free(p.slot[i].buf); return -1; }
+  const uint64_t start = have;
+  int result = 0, net_fails = 0;
+  bool no_range = false;
+  while (!p.wdone) {
+    have = start + p.written;
+    if (dl) s_dl.have = have;
+    if (s_dl.stop || p.werr || no_range) break;
+    if (WiFi.status() != WL_CONNECTED) { snprintf(s_dl.msg, sizeof s_dl.msg, "Wi-Fi lost, will resume"); break; }
+    if (!mapSdStorageMounted()) { snprintf(s_dl.msg, sizeof s_dl.msg, "SD card removed, will resume"); break; }
+    if (net_fails > 12) { snprintf(s_dl.msg, sizeof s_dl.msg, "server stopped sending, will resume"); break; }
+    bool busy = false;
+    for (int ci = 0; ci < conns; ++ci) {
+      ApexConn& k = cs[ci];
+      if (k.piece < 0) {   // idle: a free slot and a piece left -> ask for it
+        if (pc.allTaken()) continue;
+        int sl = -1;
+        for (int i = 0; i < slots; ++i) if (p.slot[i].st == AXS_FREE) { sl = i; break; }
+        if (sl < 0) continue;
+        const int pi = pc.take();
+        if (pi < 0) continue;
+        if (!k.c.connected()) {
+          k.c.stop();
+          if (!k.c.connect(u.host, u.port, 5000)) { pc.giveBack(pi); ++net_fails; continue; }
+          k.c.setNoDelay(true);
+        }
+        char req[300];
+        const int n = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nRange: bytes=%llu-%llu\r\nConnection: keep-alive\r\n\r\n",
+                               u.path, u.host, APEX_HTTP_UA, (unsigned long long)pc.from(pi), (unsigned long long)pc.to(pi));
+        if (k.c.write((const uint8_t*)req, n) != (size_t)n) { k.c.stop(); pc.giveBack(pi); ++net_fails; continue; }
+        p.slot[sl].st = AXS_FETCH; p.slot[sl].piece = pi; p.slot[sl].len = pc.len(pi);
+        k.piece = pi; k.slot = sl; k.got = 0; k.hl = 0; k.in_body = false; k.last_ms = millis();
+        busy = true;
+        continue;
+      }
+      ApexSlot& s = p.slot[k.slot];
+      int a = k.c.available();
+      if (a <= 0) {
+        if (!k.c.connected() || millis() - k.last_ms > 15000) {   // dropped or silent: ask again later
+          k.c.stop(); s.st = AXS_FREE; s.piece = -1; pc.giveBack(k.piece); k.piece = -1; ++net_fails;
+        }
+        continue;
+      }
+      busy = true;
+      k.last_ms = millis();
+      if (!k.in_body) {
+        const int room = (int)sizeof k.hdr - 1 - k.hl;
+        const int got = k.c.read((uint8_t*)k.hdr + k.hl, LV_MIN(a, room));
+        if (got <= 0) continue;
+        k.hl += got;
+        k.hdr[k.hl] = 0;
+        const int he = apexfetch::headEnd(k.hdr, k.hl);
+        if (he < 0) { if (k.hl >= (int)sizeof k.hdr - 1) { k.c.stop(); s.st = AXS_FREE; pc.giveBack(k.piece); k.piece = -1; ++net_fails; } continue; }
+        apexfetch::Head h;
+        const char save = k.hdr[he]; k.hdr[he] = 0;
+        const bool parsed = apexfetch::parseHead(k.hdr, h);
+        k.hdr[he] = save;
+        if (!parsed || !apexfetch::rangeOk(h, pc.from(k.piece), pc.to(k.piece), total)) {
+          if (parsed && h.status == 200) no_range = true;   // the server sends whole files only
+          if (parsed && h.status == 404) snprintf(s_dl.msg, sizeof s_dl.msg, "not on the server (yet)");
+          k.c.stop(); s.st = AXS_FREE; s.piece = -1; pc.giveBack(k.piece); k.piece = -1; ++net_fails;
+          continue;
+        }
+        k.in_body = true;
+        const int extra = k.hl - he;   // body bytes that came with the header
+        if (extra > 0) { memcpy(s.buf, k.hdr + he, LV_MIN((uint32_t)extra, s.len)); k.got = LV_MIN((uint32_t)extra, s.len); }
+      } else {
+        const int got = k.c.read(s.buf + k.got, LV_MIN((uint32_t)a, s.len - k.got));
+        if (got > 0) k.got += got;
+      }
+      if (k.in_body && k.got >= s.len) {
+        __sync_synchronize();
+        s.st = AXS_READY;
+        k.piece = -1;
+        net_fails = 0;
+      }
+    }
+    if (!busy) vTaskDelay(pdMS_TO_TICKS(2));
+  }
+  p.quit = true;
+  while (!p.wdone) vTaskDelay(pdMS_TO_TICKS(5));
+  for (int ci = 0; ci < conns; ++ci) { if (cs[ci].piece >= 0) cs[ci].c.stop(); cs[ci].piece = -1; }
+  if (s_dl.stop || no_range) for (int ci = 0; ci < conns; ++ci) cs[ci].c.stop();
+  for (int i = 0; i < slots; ++i) heap_caps_free(p.slot[i].buf);
+  have = start + p.written;
+  if (dl) s_dl.have = have;
+  if (p.werr) result = 1;
+  else if (no_range && p.written == 0) result = -1;
+  return result;
+}
+
+// Wi-Fi at full speed while a download runs (power save holds packets until each beacon,
+// and Bluetooth would share the radio evenly); restored afterwards for the battery.
+struct ApexWifiFast {
+  bool was_sleep;
+  ApexWifiFast() : was_sleep(WiFi.getSleep()) { WiFi.setSleep(false); esp_coex_preference_set(ESP_COEX_PREFER_WIFI); }
+  ~ApexWifiFast() { esp_coex_preference_set(ESP_COEX_PREFER_BALANCE); WiFi.setSleep(was_sleep); }
+};
+
 static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
   if (!s_c4.nq) return;
   const apex::Region r = s_c4.q[0];
@@ -460,6 +682,11 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
     char path[80];
     snprintf(path, sizeof path, "/packs/%s.pmtiles", r.id);
     apexServerUrl4(url, sizeof url, path);
+    ApexWifiFast fast_wifi;   // 0.4.5: no Wi-Fi power save while this runs
+    const apexfetch::Budget bud = s_ax_par_off ? apexfetch::Budget{0, 0}
+                                               : apexfetch::budget(heap_caps_get_free_size(MALLOC_CAP_SPIRAM), kAxSeg);
+    const bool par = bud.conns > 0;
+    if (!par) {
     http.setReuse(false);
     http.useHTTP10(true);   // a plain stream with a Content-Length, never chunked
     if (!http.begin(cl, url)) { snprintf(s_dl.msg, sizeof s_dl.msg, "bad server address"); return; }
@@ -482,6 +709,7 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
       snprintf(s_dl.msg, sizeof s_dl.msg, "size mismatch: catalog is out of date, check the server again");
       return;
     }
+    }   // !par
     if (!apexSdBounceReady()) { http.end(); snprintf(s_dl.msg, sizeof s_dl.msg, "out of memory"); return; }
     ApexSdW w;
     w.path = part;
@@ -498,13 +726,23 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
       return;
     }
     const size_t cap = 32 * 1024;
-    uint8_t* buf = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) { w.f.close(); http.end(); snprintf(s_dl.msg, sizeof s_dl.msg, "out of memory"); return; }
+    uint8_t* buf = par ? nullptr : (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!par && !buf) { w.f.close(); http.end(); snprintf(s_dl.msg, sizeof s_dl.msg, "out of memory"); return; }
     WiFiClient* st = http.getStreamPtr();
     uint32_t last_data = millis();
     uint64_t synced = have;
     bool wfail = false;
     snprintf(s_dl.msg, sizeof s_dl.msg, "downloading");
+    if (par) {
+      const int pr = apexDlParallel(url, r.bytes, r.bytes, &w, have, bud.conns, bud.slots);
+      if (pr == 1) wfail = true;
+      else if (pr < 0) {   // the server sends whole files only: one stream from now on
+        s_ax_par_off = true;
+        w.f.close();
+        s_dl.recover = true;
+        return;
+      }
+    } else
     while (have < r.bytes && !s_dl.stop) {
       if (WiFi.status() != WL_CONNECTED) { snprintf(s_dl.msg, sizeof s_dl.msg, "Wi-Fi lost, will resume"); break; }
       if (!mapSdStorageMounted()) { snprintf(s_dl.msg, sizeof s_dl.msg, "SD card removed, will resume"); break; }
@@ -572,9 +810,97 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
   snprintf(s_dl.msg, sizeof s_dl.msg, "%s installed", r.name);
 }
 
+// Storage > Download speed test (0.4.5): where the time goes. 1) Wi-Fi alone, one connection,
+// 8 MB to RAM; 2) Wi-Fi alone, the download's 2-3 connections, 16 MB; 3) the card alone, 16 MB
+// through the downloader's write path; 4) both: 16 MB downloaded to a test file on the card.
+// Each line: KB/s and MB/min. The test file is deleted.
+static inline uint8_t apexTestByte(uint32_t i) { return (uint8_t)(i * 31u + (i >> 9) + 0x5A); }
+static void apexSpeedLine(char* out, size_t cap, const char* what, uint64_t bytes, uint32_t ms, bool ok) {
+  const size_t n = strlen(out);
+  if (!ok) { snprintf(out + n, cap - n, "%s: failed\n", what); return; }
+  const uint32_t bps = ms ? (uint32_t)(bytes * 1000ull / ms) : 0;
+  char m[20]; apexfetch::mbPerMin(bps, m, sizeof m);
+  snprintf(out + n, cap - n, "%s: %lu KB/s (%s)\n", what, (unsigned long)(bps / 1024), m);
+}
+static void apexSpeedTestRun() {
+  static char res[sizeof s_ax_test_msg];
+  res[0] = 0;
+  auto fin = [&](const char* why) {
+    if (why) snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "%s", why);
+    else snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "%s", res);
+    Serial.printf("[apex-speed] %s\n", s_ax_test_msg);
+    s_ax_test_speed = false;
+    s_ax_test_done = true;
+  };
+  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; ++i) vTaskDelay(pdMS_TO_TICKS(1000));
+  if (WiFi.status() != WL_CONNECTED) return fin("Speed test: Wi-Fi did not connect");
+  if (!s_ax_cat_n) { HTTPClient h; WiFiClient c; apexFetchCatalog(h, c); }
+  int pick = -1;   // a pack of at least 16 MB, the smallest such
+  for (int i = 0; i < s_ax_cat_n; ++i)
+    if (s_ax_cat[i].bytes >= 16ull * 1024 * 1024 && (pick < 0 || s_ax_cat[i].bytes < s_ax_cat[pick].bytes)) pick = i;
+  if (pick < 0) return fin("Speed test: the map server did not answer");
+  const apex::Region r = s_ax_cat[pick];
+  char url[160], path[80];
+  snprintf(path, sizeof path, "/packs/%s.pmtiles", r.id);
+  apexServerUrl4(url, sizeof url, path);
+  ApexWifiFast fast_wifi;
+  const uint64_t k8 = 8ull << 20, k16 = 16ull << 20;
+  uint64_t have;
+  uint32_t t0;
+  int rc;
+  // 1) one connection
+  snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "Speed test 1/4: Wi-Fi, one connection...");
+  have = 0; t0 = millis(); rc = apexDlParallel(url, r.bytes, k8, nullptr, have, 1, 2);
+  apexSpeedLine(res, sizeof res, "Wi-Fi, 1 conn", have, millis() - t0, rc == 0 && have == k8);
+  // 2) the download's connections
+  const apexfetch::Budget bud = apexfetch::budget(heap_caps_get_free_size(MALLOC_CAP_SPIRAM), kAxSeg);
+  const int conns = bud.conns ? bud.conns : 1, slots = bud.conns ? bud.slots : 2;
+  snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "%sSpeed test 2/4: Wi-Fi, %d connections...", res, conns);
+  have = 0; t0 = millis(); rc = apexDlParallel(url, r.bytes, k16, nullptr, have, conns, slots);
+  char what[32]; snprintf(what, sizeof what, "Wi-Fi, %d conn", conns);
+  apexSpeedLine(res, sizeof res, what, have, millis() - t0, rc == 0 && have == k16);
+  // 3) the card alone
+  if (!mapSdStorageMounted() || !apexSdBounceReady()) return fin(strcat(res, "Card: no SD card"));
+  static const char* kTmp = "/MAPS/apex-speed.bin";
+  snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "%sSpeed test 3/4: card...", res);
+  apexSdHookInstall(sdDriveNumber());
+  {
+    ApexSdW w; w.path = kTmp; w.f = SD.open(kTmp, FILE_WRITE);
+    bool ok = (bool)w.f;
+    uint8_t* pat = (uint8_t*)heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ok = ok && pat;
+    if (pat) for (int i = 0; i < 32768; ++i) pat[i] = apexTestByte(i);
+    t0 = millis();
+    for (uint64_t o = 0; ok && o < k16; o += 32768) ok = apexSdPut(w, pat, 32768);
+    if (ok) ok = apexSdFlush(w);
+    if (w.f) w.f.close();
+    const uint32_t ms = millis() - t0;
+    if (pat) heap_caps_free(pat);
+    char cw[40]; snprintf(cw, sizeof cw, "Card (%lu MHz, %u KB)", (unsigned long)(g_sd_operating_hz / 1000000), (unsigned)(kAxChunk / 1024));
+    apexSpeedLine(res, sizeof res, cw, k16, ms, ok);
+    SD.remove(kTmp);
+  }
+  // 4) both
+  snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "%sSpeed test 4/4: download to the card...", res);
+  {
+    ApexSdW w; w.path = kTmp; w.f = SD.open(kTmp, FILE_WRITE);
+    have = 0; t0 = millis();
+    rc = w.f ? apexDlParallel(url, r.bytes, k16, &w, have, conns, slots) : 1;
+    bool ok = rc == 0 && have == k16 && apexSdFlush(w);
+    if (w.f) w.f.close();
+    apexSpeedLine(res, sizeof res, "Both", have, millis() - t0, ok);
+    SD.remove(kTmp);
+    if (ok) {
+      const uint32_t bps = (uint32_t)(have * 1000ull / LV_MAX(1u, millis() - t0));
+      const size_t n = strlen(res);
+      if (bps) snprintf(res + n, sizeof res - n, "Florida (166 MB): about %lu min", (unsigned long)((174000000ull / bps + 59) / 60));
+    }
+  }
+  fin(nullptr);
+}
+
 // Storage > Test card write: 1 MB through the downloader's own path (same bounce buffer,
 // chunking, bus use and busy flag), read back, compared, deleted. Runs on the worker.
-static inline uint8_t apexTestByte(uint32_t i) { return (uint8_t)(i * 31u + (i >> 9) + 0x5A); }
 static void apexCardTestRun() {
   static const char* kPath = "/MAPS/apex-card-test.bin";
   // 1 MB quick test, or the stress test: up to 2 GB through the same path (0.4.4).
@@ -660,6 +986,7 @@ static void apexDeleteRegion(const char* id) {
   snprintf(p, sizeof p, "/MAPS/%s", id); SD.rmdir(p);
 }
 
+static void apexChDirWorker(HTTPClient& http, WiFiClient& cl);   // 0.4.7 (ApexChannels.inc)
 static void apexWorker4Fn(void*) {
   WiFiClient cl;
   HTTPClient http;
@@ -667,13 +994,14 @@ static void apexWorker4Fn(void*) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
     if (s_dl.req_del) { s_dl.req_del = false; apexDeleteRegion(s_dl.del_id); s_dl.req_stat = true; }
     if (s_dl.req_stat) { s_dl.req_stat = false; apexSdStat4Worker(); }
-    if (s_dl.req_test) { s_dl.req_test = false; s_ax_sd_busy = true; apexCardTestRun(); s_ax_sd_busy = false; }
+    if (s_dl.req_test) { s_dl.req_test = false; s_ax_sd_busy = true; if (s_ax_test_speed) apexSpeedTestRun(); else apexCardTestRun(); s_ax_sd_busy = false; }
     if (s_dl.req_cat) {
       s_dl.req_cat = false;
       if (WiFi.status() == WL_CONNECTED) apexFetchCatalog(http, cl);
       else s_ax_cat_err = -4;
       s_ax_cat_done = true;
     }
+    apexChDirWorker(http, cl);   // 0.4.7: channel lists for the installed states
     if (s_dl.req_dl) {
       s_dl.req_dl = false;
       s_dl.installed = false;
@@ -1195,7 +1523,7 @@ static apexsd::FormatGate s_ax_fmt_gate;
 static void apexStorageTestTick() {
 #if APEX_HW && CAP_MAP_PMTILES
   if (!s_ax_test_done) {
-    if (s_ax_test_running && s_ax_test_stress && s_ax_test_msg[0] && s_ax4_test_lbl && lv_obj_is_valid(s_ax4_test_lbl)) {
+    if (s_ax_test_running && (s_ax_test_stress || s_ax_test_speed) && s_ax_test_msg[0] && s_ax4_test_lbl && lv_obj_is_valid(s_ax4_test_lbl)) {
       static uint32_t t = 0;
       if (millis() - t > 1000) { t = millis(); lv_label_set_text(s_ax4_test_lbl, s_ax_test_msg); }
     }
@@ -1213,11 +1541,28 @@ static void apexCardTestCb(lv_event_t* e) {
 #if APEX_HW && CAP_MAP_PMTILES
   if (s_dl.state == AXD_RUN) { if (g_lv.task) g_lv.task->showAlert("Pause the map download first", 2200); return; }
   if (!mapSdStorageMounted()) { if (g_lv.task) g_lv.task->showAlert("No SD card", 1600); return; }
-  const bool stress = (intptr_t)lv_event_get_user_data(e) == 1;
+  const int kind = (int)(intptr_t)lv_event_get_user_data(e);   // 0 card test, 1 stress, 2 download speed
+  const bool stress = kind == 1;
   if (s_ax_test_running) {   // the same row stops a running stress test
     if (s_ax_test_stress) s_ax_test_stop = true;
     return;
   }
+  if (kind == 2) {
+    if (WiFi.status() != WL_CONNECTED) {
+      const int idx = s_cfg_apex.map_ssid[0] ? touchPrefsFindWifiNet(s_cfg_apex.map_ssid) : -1;
+      if (idx < 0) { if (g_lv.task) g_lv.task->showAlert("Set up Wi-Fi for maps first (Offline maps)", 2500); return; }
+      if (!wifiConfigGetRadioEnabled()) { if (!wifiPrepareEnable()) return; wifiRadioSwitch(true); }
+      touchPrefsConnectWifiNet(idx);
+    }
+    s_ax_test_speed = true;
+    s_ax_test_stress = false;
+    s_ax_test_running = true;
+    if (s_ax4_test_lbl && lv_obj_is_valid(s_ax4_test_lbl)) lv_label_set_text(s_ax4_test_lbl, "Speed test: joining Wi-Fi...");
+    s_dl.req_test = true;
+    apexWorker4Kick();
+    return;
+  }
+  s_ax_test_speed = false;
   s_ax_test_stress = stress;
   s_ax_test_running = true;
   if (s_ax4_test_lbl && lv_obj_is_valid(s_ax4_test_lbl))
@@ -1368,10 +1713,18 @@ static void apexBuildStorageSettings() {
   lv_label_set_text(s_ax4_sd_lbl, b);
   s_ax4_sd_shown_gen = s_ax_inst_gen;
   setActionRow(c, UI_ICON_REFRESH_CW, "Check the card again", nullptr, apexStorage4RefreshCb);
+  {
+    lv_obj_t* cu = setCard("Copy maps from a computer");
+    setNote(cu, s_usb_serial_gone ? "The T-Deck was a USB drive since the last restart: its USB serial port comes back after a restart."
+                                  : "USB drive mode: the computer sees the SD card as a drive named APEX. Copy maps into its MAPS folder, eject it, tap Done.");
+    if (s_ax_inst_bad) setNote(cu, "A map file in MAPS is incomplete (a copy was interrupted): copy it again.", SET_TONE_WARN);
+    setActionRow(cu, UI_ICON_USB, "USB drive mode", nullptr, apexUsbStartCb);
+  }
   lv_obj_t* ct = setCard("Card tools");
   s_ax4_test_lbl = setNote(ct, s_ax_test_msg[0] ? s_ax_test_msg : "Test card write: 1 MB written, read back and deleted, using the map download's own path.\nFormat card: FAT32, erases the card.");
   setActionRow(ct, UI_ICON_REFRESH_CW, "Test card write", nullptr, apexCardTestCb, (void*)(intptr_t)0);
   setActionRow(ct, UI_ICON_TIMER, "Card stress test (2 GB)", "About 2 hours; tap again to stop", apexCardTestCb, (void*)(intptr_t)1);
+  setActionRow(ct, UI_ICON_REFRESH_CW, "Download speed test", "Wi-Fi alone, card alone, both", apexCardTestCb, (void*)(intptr_t)2);
   setActionRow(ct, UI_ICON_FILE_TEXT, "SD error log", nullptr, apexSdLogCb);
   setActionRow(ct, UI_ICON_X, "Format card", nullptr, apexFormatCardCb, nullptr, SET_DANGER, false);
   lv_obj_t* c2 = setCard("What the card holds");
@@ -1419,13 +1772,17 @@ static void apexDl4Text(char* b, size_t cap) {
   apexFmtBytes(h, sizeof h, have);
   apexFmtBytes(t, sizeof t, r.bytes);
   if (s_dl.state == AXD_RUN && s_dl.run_start_ms) {
-    const uint32_t el = (millis() - s_dl.run_start_ms) / 1000;
-    const uint64_t done = have > s_dl.run_start_have ? have - s_dl.run_start_have : 0;
-    const uint32_t s = apex::secondsLeft(done, r.bytes - s_dl.run_start_have, el);
+    // 0.4.5: speed over the last ~10 s (not since the start), and the time left at that speed.
+    static apexfetch::Rate rm;
+    static uint32_t rm_run = 0;
+    if (rm_run != s_dl.run_start_ms) { rm_run = s_dl.run_start_ms; rm.reset(millis(), have); }
+    rm.push(millis(), have);
+    const uint32_t bps = rm.bps();
+    const uint32_t s = rm.eta(r.bytes - have);
     if (s >= 3600) snprintf(left, sizeof left, ", %luh %02lum left", (unsigned long)(s / 3600), (unsigned long)(s % 3600 / 60));
     else if (s >= 60) snprintf(left, sizeof left, ", %lu min left", (unsigned long)((s + 59) / 60));
     else if (s) snprintf(left, sizeof left, ", %lu s left", (unsigned long)s);
-    if (el) snprintf(rate, sizeof rate, " at %.1f MB/s", done / (double)el / 1048576.0);
+    if (bps) { char m[20]; apexfetch::mbPerMin(bps, m, sizeof m); snprintf(rate, sizeof rate, " at %s", m); }
   }
   const char* st = s_c4.dl_paused ? "paused" : s_dl.state == AXD_RUN ? "downloading" : s_dl.state == AXD_WAIT_WIFI ? "joining Wi-Fi" : "waiting";
   int n = snprintf(b, cap, "%s: %u%%\n%s of %s%s%s\n%s%s%s", r.name, pct, h, t, rate, left, st,
@@ -1762,6 +2119,7 @@ static void apexBuildMapsSettings() {
     setActionRow(c, UI_ICON_GLOBE, "Country", "z3-10", apexPickLevelCb, (void*)(intptr_t)4);
     setNote(c, "City: house level. County: street level. State: towns and main roads (add a county or city for street detail). "
                "Country: overview. Regions can overlap; the map uses the most detailed one.");
+    setActionRow(c, UI_ICON_USB, "Copy from a computer (USB)", nullptr, apexUsbStartCb);
   }
   // Browsing
   {
@@ -2042,10 +2400,12 @@ static void apexWzTimeStep(lv_coord_t sw, lv_coord_t btn_y) {
   setupBtn("Next", apexWzTimeNextCb, true, sw - 12 - 120, btn_y, 120);
 }
 
-// ---- step 4: offline maps ----
+// ---- step 4: offline maps, then (0.4.7) channels in your area ----
+static void apexWzAfterChannels() { if (s_setup_root) setupShowStep(kApexSetupLast); }
+static void apexWzChannels() { apexChDiscoverOpen(true, apexWzAfterChannels); }
 static void apexWzLaterCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  setupShowStep(kApexSetupLast);
+  apexWzChannels();
 }
 static void apexWzScanCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
@@ -2086,7 +2446,7 @@ static void apexWzNextCb(lv_event_t* e) {
     apexQueueRegion(s_ax_cat[s_ax_wz_region]);
     if (g_lv.task) g_lv.task->showAlert("Downloading in the background", 1800);
   }
-  setupShowStep(kApexSetupLast);
+  apexWzChannels();
 }
 static void apexWzRegionCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
@@ -2101,7 +2461,7 @@ static void apexWzBackCb(lv_event_t* e) {
 
 static void apexWzMapsStep(lv_coord_t sw, lv_coord_t btn_y) {
   if (s_ax_wz_sub == 0) {
-    int y = setupHeader("Offline maps", "Maps are downloaded once to the SD card and then work with no internet. Join Wi-Fi to pick an area now.", "Step 4 of 5");
+    int y = setupHeader("Offline maps", "Maps work offline. Get one on Wi-Fi or copy it from a computer.", "Step 4 of 5");
     s_ax_wz_ssid = lv_textarea_create(s_setup_root);
     lv_obj_set_size(s_ax_wz_ssid, sw - 24 - 78, 34);
     lv_obj_set_pos(s_ax_wz_ssid, 12, y + 4);
@@ -2128,6 +2488,9 @@ static void apexWzMapsStep(lv_coord_t sw, lv_coord_t btn_y) {
     lv_label_set_text(s_ax_wz_status, WiFi.status() == WL_CONNECTED ? "Connected." : "Not connected.");
 #else
     lv_label_set_text(s_ax_wz_status, "Connected.");
+#endif
+#if defined(APEX_USB_DRIVE) || defined(WADA_WEB)
+    lv_obj_set_height(setupBtn(LV_SYMBOL_USB " From computer", apexUsbStartCb, false, sw - 12 - 150, y + 80, 150), 26);   // 0.4.7: USB drive mode
 #endif
     setupBtn("Back", apexWzBackCb, false, 12, btn_y, 72);
     setupBtn("Later", apexWzLaterCb, false, 12 + 72 + 8, btn_y, 80);
@@ -2256,6 +2619,11 @@ static void apexSim4Tick() {
   if (apexSim41Open(pg)) return;
   if (apexV045SimOpen(pg)) return;
   if (apexV046SimOpen(pg)) return;
+  if (apexV047SimOpen(pg)) return;
+  if (apexChSimOpen(pg)) return;
+#if defined(WADA_WEB)
+  if (apexUsbSimOpen(pg)) return;
+#endif
   if (!strcmp(pg, "storage4")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_STORAGE); }
   else if (!strcmp(pg, "maps4") || !strcmp(pg, "map-dl-err")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); }
   else if (!strcmp(pg, "sdlog")) {
@@ -2273,6 +2641,7 @@ static void apexSim4Tick() {
     if (!strcmp(pg, "wizard-time")) setupShowStep(3);
     else if (!strncmp(pg, "wizard-s", 8)) setupShowStep(atoi(pg + 8));   // installer page pictures
     else if (!strcmp(pg, "wizard-maps")) { s_ax_wz_sub = 0; setupShowStep(4); }
+    else if (!strcmp(pg, "wizard-channels")) { s_ax_wz_sub = 0; setupShowStep(4); apexWzChannels(); }
     else { s_ax_wz_sub = 1; s_ax_wz_region = 0; setupShowStep(4); }
   } else if (!strncmp(pg, "map-", 4)) {
     s_ax_sim_maxz = 16;
@@ -2308,6 +2677,9 @@ static void apexV04Tick() {
   apexStorageTestTick();
   apexV045Tick();
   apexV046Tick();
+  apexV047Tick();
+  apexUsbTick();
+  apexUsbNewMapsTick();
   if (apexSdLogTakeDirty()) apexSdLogSave();   // NVS, never the card
   if (s_ax4_sd_lbl && lv_obj_is_valid(s_ax4_sd_lbl)) {
     char b[600]; apexSd4Text(b, sizeof b); lv_label_set_text(s_ax4_sd_lbl, b);

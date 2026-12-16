@@ -27,6 +27,66 @@
   #define SD_SPI_FAST_HZ 0
 #endif
 
+#if defined(APEX_SD_FAST_LADDER)
+// APEX Mesh OS (T-Deck): a ladder instead of one fixed clock: 20, then 16, then 10 MHz, each
+// read-verified like below; the first that verifies is kept. g_apex_sd_fast_off (set by the
+// APEX write hook after any failed write at a raised clock) keeps every later mount of this
+// session at the proven clock. Every outcome is reported through apexSdClockNote().
+extern volatile bool g_apex_sd_fast_off;
+void apexSdClockNote(uint32_t from_hz, uint32_t to_hz, bool ok);
+static inline uint32_t sdTryFastClock(uint8_t cs_pin, SPIClass& spi, uint32_t cur_hz, const char* tag) {
+  if (cur_hz == 0 || cur_hz > 4000000 || g_apex_sd_fast_off) return cur_hz;
+  char probe_path[96] = {0};
+  uint8_t ref[512];
+  size_t ref_len = 0;
+  {
+    File root = SD.open("/");
+    if (root && root.isDirectory()) {
+      for (int i = 0; i < 16; ++i) {
+        File e = root.openNextFile();
+        if (!e) break;
+        if (!e.isDirectory() && e.size() > 0 && e.path() && strlen(e.path()) < sizeof probe_path) {
+          strlcpy(probe_path, e.path(), sizeof probe_path);
+          ref_len = e.size() < sizeof ref ? e.size() : sizeof ref;
+          if (e.read(ref, ref_len) != ref_len) { probe_path[0] = 0; ref_len = 0; }
+          e.close();
+          break;
+        }
+        e.close();
+      }
+      root.close();
+    }
+  }
+  static const uint32_t kLadder[] = { 20000000, 16000000, 10000000 };
+  for (uint32_t hz : kLadder) {
+    SD.end();
+    delay(20);
+    bool ok = SD.begin(cs_pin, spi, hz, "/sd", 6) && SD.cardType() != CARD_NONE;
+    if (ok) {
+      File root = SD.open("/");
+      ok = root && root.isDirectory();
+      if (ok) { File e = root.openNextFile(); if (e) e.close(); root.close(); }
+    }
+    if (ok && probe_path[0]) {
+      uint8_t now[512];
+      for (int pass = 0; ok && pass < 3; ++pass) {   // three reads: a marginal clock rarely passes all
+        File p = SD.open(probe_path, FILE_READ);
+        ok = p && p.read(now, ref_len) == ref_len && memcmp(now, ref, ref_len) == 0;
+        if (p) p.close();
+      }
+    }
+    apexSdClockNote(cur_hz, hz, ok);
+    Serial.printf("[%s] SD clock %lu Hz: %s\n", tag, (unsigned long)hz, ok ? "read-verified, kept" : "verify FAILED");
+    if (ok) return hz;
+  }
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    SD.end();
+    delay(attempt == 0 ? 60 : 150);
+    if (SD.begin(cs_pin, spi, cur_hz, "/sd", 6) && SD.cardType() != CARD_NONE) return cur_hz;
+  }
+  return 0;
+}
+#else
 static inline uint32_t sdTryFastClock(uint8_t cs_pin, SPIClass& spi, uint32_t cur_hz, const char* tag) {
 #if SD_SPI_FAST_HZ > 4000000
   if (cur_hz == 0 || cur_hz >= (uint32_t)SD_SPI_FAST_HZ) return cur_hz;
@@ -92,4 +152,5 @@ static inline uint32_t sdTryFastClock(uint8_t cs_pin, SPIClass& spi, uint32_t cu
   return cur_hz;
 #endif
 }
+#endif  // APEX_SD_FAST_LADDER
 #endif  // ESP32

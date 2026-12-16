@@ -4,6 +4,7 @@
 #endif
 #include "ui-touch/ApexDelivery.h"   // APEX Mesh OS: read-only delivery status (MIT)
 #include "ui-touch/ApexTeam.h"       // APEX Mesh OS: team positions read from channel texts (MIT)
+#include "ui-touch/ApexHeard.h"      // APEX Mesh OS 0.4.7: channel hashes heard nearby (MIT)
 #endif
 #include "MyMesh.h"
 #include <esp_heap_caps.h>
@@ -2452,6 +2453,9 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
                 (uint8_t)(len > 255 ? 255 : len), org_kind, org,
                 flood_path, flood_path_bytes, flood_path_sz);
   }
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  if (len > 0) apexHeardFrame(raw, len);   // count group-packet channel hashes (read-only)
+#endif
 #if defined(DISPLAY_CLASS)
   // Diagnostic: log EVERY received frame so we can prove what reaches the
   // radio. Header byte layout is

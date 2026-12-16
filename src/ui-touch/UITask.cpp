@@ -214,6 +214,7 @@ static bool s_city_on_home = false;
 #include "NotifyAlert.h"       // host-tested: what a new message sounds and buzzes (#730)
 #if APEX_EXTRAS
 #include "ApexUx.h"             // APEX 0.4.6: host-tested map + UX rules
+#include "ApexGnssRx.h"         // APEX 0.4.7: receiver ID, satellites, chip-safe GPS commands
 #include "apex/ApexUiFwd.inc"   // APEX Mesh OS hooks (MIT); implementation: apex/ApexUi.inc
 #endif
 #if defined(DOC_CAPTURE)
@@ -27698,7 +27699,11 @@ static void openAddChannelSheet() {
   lv_obj_move_foreground(s_addch_sheet);
   lv_obj_add_event_cb(s_addch_sheet, addChannelSheetDismissCb, LV_EVENT_CLICKED, nullptr);
 
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  const int rows  = 5;   // APEX 0.4.7: + Channels in your area
+#else
   const int rows  = 4;
+#endif
   const int pad   = PSC(10);
   const int hdr_h = PSC(36);
   const int row_gap = PSC(6);
@@ -27749,6 +27754,9 @@ static void openAddChannelSheet() {
   mk(TR("Join private channel"), addChannelJoinPrivateCb);
   mk(TR("Join Public channel"), addChannelJoinPublicCb);
   mk(TR("Join # channel"), addChannelJoinHashtagCb);
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  mk("Channels in your area", apexChDiscoverCb);
+#endif
 }
 
 static void chatsAddBtnCb(lv_event_t* e) {
@@ -30932,6 +30940,9 @@ static bool sdPagerBeginWithPowerRecovery(SPIClass* spi, bool* begin_ok_out) {
 #endif
 static bool sdRuntimeLifecycleBusy();
 static bool fmSdTryMount() {
+#if APEX_EXTRAS
+  if (apexUsbOwnsCard()) return false;   // APEX USB drive mode: the computer has the card
+#endif
   // main.cpp may already have mounted this global SD object for DataStore.
   // Adopt that live VFS before considering any lifecycle operation: SD.end()
   // here would invalidate open prefs/history files beneath the boot sequence.
@@ -67117,6 +67128,9 @@ static void drawerStepCb(lv_event_t* e) {
 #include "apex/ApexV041.inc" // APEX Mesh OS 0.4.1: time zone banner, GPS states, lock screen (MIT)
 #include "apex/ApexV045.inc" // APEX Mesh OS 0.4.5: the offline map with no GPS, the overview map (MIT)
 #include "apex/ApexV046.inc" // APEX Mesh OS 0.4.6: gray overview, zoom to 19, Locate/Follow, brightness, privacy chip (MIT)
+#include "apex/ApexV047.inc" // APEX Mesh OS 0.4.7: full GPS details (MIT)
+#include "apex/ApexChannels.inc" // APEX Mesh OS 0.4.7: channels in your area (MIT)
+#include "apex/ApexUsb.inc"  // APEX Mesh OS 0.4.5: USB drive mode (MIT)
 static void openAppDrawer() {
   if (apexHomeEnabled() && !s_apex_wada_drawer) apexRenderHome();   // APEX tiles take the drawer's place
   else renderAppDrawer(true);

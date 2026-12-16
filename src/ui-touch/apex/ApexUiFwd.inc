@@ -129,7 +129,31 @@ static void apexCcAutoDimCb(lv_event_t* e);
 static bool apexAutoDimOn();
 static void apexLocateZoomRow(lv_obj_t* card);
 static void apexGpsDetailsOpen();
+// 0.4.7: full GPS details (apex/ApexV047.inc)
+static void apexGps7Open();
+static void apexGps7Close();
+static void apexV047Tick();
+#if defined(WADA_WEB)
+static bool apexV047SimOpen(const char* pg);
+#endif
+bool luaHostMeshSendChannel(const char* chan_name, const char* text);
+// 0.4.7: channels in your area (apex/ApexChannels.inc)
+static void apexChDiscoverCb(lv_event_t* e);
+static void apexChDiscoverOpen(bool wizard, void (*after)());
+#if defined(WADA_WEB)
+static bool apexChSimOpen(const char* pg);
+#endif
 static void apexV046Tick();
 #if defined(WADA_WEB)
 static bool apexV046SimOpen(const char* pg);
 #endif
+
+// 0.4.5: USB drive mode (apex/ApexUsb.inc)
+static bool apexUsbOwnsCard();
+static void apexUsbStartCb(lv_event_t* e);
+static void apexUsbTick();
+static void apexUsbNewMapsTick();
+#if defined(WADA_WEB)
+static bool apexUsbSimOpen(const char* pg);
+#endif
+static bool s_usb_serial_gone = false;   // 0.4.5: TinyUSB took the USB port; serial is back after a restart

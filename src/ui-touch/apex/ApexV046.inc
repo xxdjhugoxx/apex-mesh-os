@@ -391,76 +391,18 @@ static void apexLocateZoomRow(lv_obj_t* card) {
 }
 
 // ======================================================================
-// GPS details (basic; the full screen comes in 0.4.7)
+// GPS details: helpers shared with the full screen (ApexV047.inc)
 // ======================================================================
 static lv_obj_t* s_ax_gpsd = nullptr;
-static lv_obj_t* s_ax_gpsd_lbl = nullptr;
 static lv_timer_t* s_ax_gpsd_tmr = nullptr;
-static void apexGpsDetailsText(char* b, size_t cap) {
-  int n = 0;
-#define add(...) do { if (n < (int)cap) n += snprintf(b + n, cap - n, __VA_ARGS__); } while (0)
-#if CAP_GPS
-  const ApexGpsNow g = apexGpsNow();
-  const bool on = g.st != apexgps::kOff;
-  const bool fix = on && g_lv.task && g_lv.task->getGpsFix();
-  if (!on) add("GPS: off (Settings > GPS)\n");
-  else if (fix) add("Fix: yes%s\n", g.held ? " (held)" : "");
-  else add("Fix: searching\n");
-  if (on) {
-    if (g.used >= 0 && g.view > 0) add("Satellites: %d used / %d in view\n", g.used, g.view);
-    else if (g.used >= 0) add("Satellites: %d used\n", g.used);
-    else if (g.view > 0) add("Satellites: %d in view\n", g.view);
-    else add("Satellites: none heard yet\n");
-  }
-  if (fix) {
-    const double la = g_lv.task->getNodeLat(), lo = g_lv.task->getNodeLon();
-    add("Position: %.5f, %.5f\n", la, lo);
-    const uint32_t ft = apexux::accuracyFt(g.hdop10);
-    if (ft) add("Accuracy: about %u ft (HDOP %.1f)\n", (unsigned)ft, g.hdop10 / 10.0);
-    add("Altitude: %d ft\n", (int)lround(g_lv.task->getGpsAltitude() * 3.28084));
-#if defined(HAS_GPS_MOTION)
-    float kmh = NAN, course = NAN;
-    if (wadaGpsMotion(&kmh, &course) && !isnan(kmh)) {
-      if (!isnan(course)) add("Speed: %.0f mph, heading %.0f\xC2\xB0 %s\n", kmh * 0.621371, (double)course, apexux::compass8(course));
-      else add("Speed: %.0f mph\n", kmh * 0.621371);
-    }
-#endif
-  } else {
-    double la, lo;
-    if (apexMyPosition(&la, &lo)) add("%s: %.5f, %.5f\n", s_ax_man ? "Your mark (set by hand)" : "Last GPS fix", la, lo);
-    if (on && g.searching_ms) add("Searching for %u min. Outdoors with open sky helps; a cold start can take a few minutes.\n", (unsigned)(g.searching_ms / 60000u));
-  }
-#else
-  add("This device has no GPS.\n");
-#endif
-  if (n > (int)cap - 1) n = (int)cap - 1;
-  if (n > 0 && b[n - 1] == '\n') b[n - 1] = 0;
-#undef add
-}
-static void apexGpsDetailsTick(lv_timer_t*) {
-  if (!s_ax_gpsd || !lv_obj_is_valid(s_ax_gpsd) || !s_ax_gpsd_lbl) return;
-  static char b[420];
-  apexGpsDetailsText(b, sizeof b);
-  lv_label_set_text(s_ax_gpsd_lbl, b);
-}
 static void apexGpsDetailsClose() {
   if (s_ax_gpsd_tmr) { lv_timer_del(s_ax_gpsd_tmr); s_ax_gpsd_tmr = nullptr; }
   if (s_ax_gpsd && lv_obj_is_valid(s_ax_gpsd)) lv_obj_del(s_ax_gpsd);
   s_ax_gpsd = nullptr;
-  s_ax_gpsd_lbl = nullptr;
-}
-static void apexGpsDetailsCloseCb(lv_event_t* e) {
-  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  apexGpsDetailsClose();
-}
-static void apexGpsDetailsSettingsCb(lv_event_t* e) {
-  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  apexGpsDetailsClose();
-  openSettingsCategory(CAT_GPS);
 }
 static void apexGpsDetailsMapCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-  apexGpsDetailsClose();
+  apexGps7Close();
   goToTab(MAP_TAB_INDEX);
   apexLocate(false);
 }
@@ -476,49 +418,13 @@ static lv_obj_t* apexGpsdBtn(lv_obj_t* row, const char* t, lv_event_cb_t cb) {
   lv_obj_center(l);
   return b;
 }
-static void apexGpsDetailsOpen() {
-  if (g_lv.task && g_lv.task->isManualLock()) return;
-  apexGpsDetailsClose();
-  const lv_coord_t W = lv_disp_get_hor_res(nullptr), H = lv_disp_get_ver_res(nullptr);
-  lv_obj_t* root = lv_obj_create(lv_layer_top());
-  lv_obj_remove_style_all(root);
-  lv_obj_set_size(root, W, H);
-  lv_obj_set_style_bg_color(root, lv_color_hex(0x0B1118), LV_PART_MAIN);
-  lv_obj_set_style_bg_opa(root, LV_OPA_COVER, LV_PART_MAIN);
-  lv_obj_set_style_bg_img_src(root, nullptr, LV_PART_MAIN);
-  lv_obj_set_style_pad_all(root, 8, LV_PART_MAIN);
-  lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_style_pad_row(root, 6, LV_PART_MAIN);
-  lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);   // swallow taps meant for the UI under it
-  lv_obj_t* title = lv_label_create(root);
-  lv_label_set_text(title, "GPS details");
-  lv_obj_set_style_text_font(title, &g_font_16, LV_PART_MAIN);
-  lv_obj_set_style_text_color(title, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
-  lv_obj_t* l = lv_label_create(root);
-  lv_obj_set_width(l, lv_pct(100));
-  lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-  lv_obj_set_style_text_font(l, &g_font_14, LV_PART_MAIN);
-  lv_obj_set_style_text_color(l, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
-  lv_obj_set_flex_grow(l, 1);
-  lv_obj_t* row = lv_obj_create(root);
-  lv_obj_remove_style_all(row);
-  lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_style_pad_column(row, 6, LV_PART_MAIN);
-  apexGpsdBtn(row, LV_SYMBOL_GPS " Map", apexGpsDetailsMapCb);
-  apexGpsdBtn(row, LV_SYMBOL_SETTINGS " GPS settings", apexGpsDetailsSettingsCb);
-  apexGpsdBtn(row, LV_SYMBOL_CLOSE " Close", apexGpsDetailsCloseCb);
-  s_ax_gpsd = root;
-  s_ax_gpsd_lbl = l;
-  apexGpsDetailsTick(nullptr);
-  s_ax_gpsd_tmr = lv_timer_create(apexGpsDetailsTick, 1000, nullptr);
-}
+static void apexGpsDetailsOpen() { apexGps7Open(); }   // 0.4.7: the full screen (ApexV047.inc)
 
 // ======================================================================
 // Ticks
 // ======================================================================
 static void apexV046Tick() {
-  if (s_ax_gpsd && !lv_obj_is_valid(s_ax_gpsd)) { s_ax_gpsd = nullptr; s_ax_gpsd_lbl = nullptr; }
+  if (s_ax_gpsd && !lv_obj_is_valid(s_ax_gpsd)) s_ax_gpsd = nullptr;
   if (s_ax_gpsd && g_lv.task && g_lv.task->isScreenOff()) apexGpsDetailsClose();
 }
 

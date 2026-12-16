@@ -24,7 +24,7 @@
  * V4 only in practice: the T-Deck ships ARDUINO_USB_MODE=1 (HW-CDC, no TinyUSB
  * device stack linked), where these definitions are simply dead code.
  ******************************************************************************/
-#if defined(ESP32) || defined(ARDUINO_ARCH_ESP32)
+#if (defined(ESP32) || defined(ARDUINO_ARCH_ESP32)) && !defined(APEX_USB_DRIVE)   /* APEX: USB drive mode needs the real MSC driver */
 
 #include <stdint.h>
 #include <stdbool.h>

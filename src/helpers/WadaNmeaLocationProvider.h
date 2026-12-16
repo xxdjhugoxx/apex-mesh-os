@@ -26,6 +26,17 @@
 #include "../ui-touch/ApexGpsState.h"
 // APEX: satellites in view (GSV) for the status-bar icon and the GPS page. One instance.
 inline apexgps::Sky& apexGpsSky() { static apexgps::Sky s; return s; }
+// APEX 0.4.7: the receiver (MON-VER / $GPTXT name), every satellite with elevation and
+// azimuth, GSA DOPs, sentences/s, the last raw lines, TTFF. One instance.
+#include "../ui-touch/ApexGnssRx.h"
+inline apexgnss::Rx& apexGnssRx() { static apexgnss::Rx r; return r; }
+// The receiver identified on an earlier boot (NVS, set by the UI before the GPS starts), so
+// the first stop() of this boot already knows whether the backup request is allowed.
+inline uint8_t& apexGnssChipHint() { static uint8_t c = apexgnss::kUnknown; return c; }
+inline apexgnss::Chip apexGnssChip() {
+  const apexgnss::Chip c = apexGnssRx().id.chip;
+  return c != apexgnss::kUnknown ? c : (apexgnss::Chip)apexGnssChipHint();
+}
 #endif
 #include <helpers/sensors/MicroNMEALocationProvider.h>   // GPS_EN/GPS_RESET macros, LocationProvider
 #include <MicroNMEA.h>
@@ -71,6 +82,11 @@ class WadaNmeaLocationProvider : public LocationProvider {
   uint32_t _wake_check_ms = 0;    // when begin() looks for the stream again (0: not waiting)
   uint32_t _valid_sentences = 0;  // checksummed sentences since boot (the GPS page shows them)
   uint32_t _last_valid_ms = 0;    // millis() of the last one (0: none yet)
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  uint8_t _ver_polls = 0;         // MON-VER polls sent since begin() (then one $PCAS06,0)
+  uint32_t _ver_next_ms = 0;
+  bool _was_valid = false;
+#endif
   static const unsigned long TIME_SYNC_INTERVAL = 1800000;  // re-sync every 30 minutes
   static const unsigned long BAUD_PROBE_START_MS = 9000;
   static const unsigned long BAUD_PROBE_INTERVAL_MS = 5000;
@@ -133,7 +149,14 @@ class WadaNmeaLocationProvider : public LocationProvider {
                                         0x08, 0x00, 0x00, 0x00,     // wakeupSources: uartrx
                                         0x5D, 0x4B };
     if (_pin_en != -1 || !_gps_serial) return;
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+    // APEX 0.4.7: the 16-byte backup request is an M10 (and M8) message; a u-blox 6 / 7 such
+    // as the external GT-U7 gets the plain GNSS stop instead. Only an M10 identified by its
+    // MON-VER answer (this boot, or saved from an earlier one) is sent to backup.
+    if (!run && _ubx_standby && apexgnss::mayStandby(apexGnssChip())) _gps_serial->write(kStandby, sizeof kStandby);
+#else
     if (!run && _ubx_standby) _gps_serial->write(kStandby, sizeof kStandby);
+#endif
     else                      _gps_serial->write(run ? kStart : kStop, sizeof kStop);
     _gps_serial->flush();
   }
@@ -270,6 +293,12 @@ public:
     // stopped can go on sending empty sentences, which read as "talking" but never carry a
     // fix (#778 on beta_103 and beta_106). So the first repeats go out whatever arrives.
     _start_confirms = _pin_en == -1 ? START_CONFIRMS : 0;
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+    apexGnssRx().noteStart(millis());
+    _ver_polls = 0;
+    _ver_next_ms = 0;
+    _was_valid = false;
+#endif
     _wake_tries = 0;
     _wake_check_ms = _pin_en == -1 ? millis() + WAKE_CHECK_MS : 0;
   }
@@ -366,6 +395,33 @@ public:
 #endif
   uint32_t msSinceValidSentence() const { return _last_valid_ms ? millis() - _last_valid_ms : UINT32_MAX; }
   uint32_t activeBaud() const { return _active_baud; }
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  // "Reset GPS module" on the GPS details screen: a restart of the GNSS engine only, in the
+  // receiver's own protocol, and only for a receiver that was identified. Its configuration
+  // is not touched and nothing is saved. Returns false when nothing was sent.
+  bool apexRestart(apexgnss::Start kind) {
+    if (!_gps_serial || !claimed()) return false;
+    const apexgnss::Chip c = apexGnssChip();
+    if (!apexgnss::canRestart(c)) return false;
+    if (c == apexgnss::kQuectelL76K) {
+      char b[24];
+      const size_t n = apexgnss::casicRestart(kind, b, sizeof b);
+      if (!n) return false;
+      _gps_serial->write((const uint8_t*)b, n);
+    } else {
+      uint8_t f[16];
+      const size_t n = apexgnss::ubxRestart(kind, f, sizeof f);
+      if (!n || apexgnss::isForbiddenUbx(f, n)) return false;
+      _gps_serial->write(f, n);
+    }
+    _gps_serial->flush();
+    nmea.clear();
+    time_valid = 0;
+    _was_valid = false;
+    apexGnssRx().noteStart(millis());
+    return true;
+  }
+#endif
 
   // ---- the addition -------------------------------------------------------
   // Speed and course over ground from the last RMC sentence. MicroNMEA stores
@@ -402,6 +458,9 @@ public:
       Serial.print(c);
 #endif
       const bool sentence_end = c == '\r' || c == '\n';
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+      apexGnssRx().feedByte((uint8_t)c);   // UBX frames (the MON-VER answer) between sentences
+#endif
       nmea.process(c);
       if (sentence_end) {
         const char* sentence = nmea.getSentence();
@@ -412,12 +471,39 @@ public:
           noteValidSentence();
 #if defined(APEX_EXTRAS) && APEX_EXTRAS
           apexGpsSky().feed(sentence, _last_valid_ms);
+          apexGnssRx().feedSentence(sentence, _last_valid_ms);
 #endif
           if (SentenceTap tap = sentenceTap()) tap(sentence);
         }
       }
     }
 
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+    // Which receiver is this? Once sentences flow (the speed is right): UBX-MON-VER, a poll
+    // every u-blox answers and other receivers ignore, up to 3 times; then one $PCAS06,0, the
+    // version query a CASIC receiver (Quectel L76K) answers and others ignore. Queries only.
+    {
+      const uint32_t now = millis();
+      const bool flowing = _last_valid_ms && now - _last_valid_ms < 2000u;
+      if (flowing && !apexGnssRx().ubx_answered && _ver_polls < 4 && (int32_t)(now - _ver_next_ms) >= 0
+          && apexGnssRx().id.chip != apexgnss::kQuectelL76K) {
+        if (_ver_polls < 3) {
+          uint8_t f[8];
+          const size_t n = apexgnss::monVerPoll(f, sizeof f);
+          if (n) _gps_serial->write(f, n);
+        } else {
+          char b[20];
+          const size_t n = apexgnss::casicVersionQuery(b, sizeof b);
+          if (n) _gps_serial->write((const uint8_t*)b, n);
+        }
+        _ver_polls++;
+        _ver_next_ms = now + 2500u;
+      }
+      const bool v = isValid();
+      if (v && !_was_valid) apexGnssRx().noteFix(now);
+      _was_valid = v;
+    }
+#endif
     if (_wake_check_ms && (int32_t)(millis() - _wake_check_ms) >= 0) {
       // A sentence from inside this last window, not any byte: the tail of what a stopping
       // receiver sent is still in the UART when the start goes out.

@@ -14,3 +14,5 @@ void apexSdLogClear();
 bool apexSdLogTakeDirty();
 // Load the saved ring at boot.
 void apexSdLogRestore(const uint8_t* blob, unsigned len);
+// 0.4.5: the card runs above 4 MHz right now (a failed write turns that off until reboot).
+bool apexSdFastClockOn();

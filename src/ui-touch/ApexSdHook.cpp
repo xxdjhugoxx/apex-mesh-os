@@ -121,9 +121,28 @@ static apexsdlog::Event apexSdDiskEvent(const char* call, int ret, DWORD sector,
   return e;
 }
 
+// 0.4.5: the raised SD clock (include/SdFastClock.h ladder). Any failed write at a raised clock
+// turns it off for the rest of the session: the next mount (the downloader remounts at once)
+// stays at the proven 4 MHz.
+volatile bool g_apex_sd_fast_off = false;
+void apexSdClockNote(uint32_t from_hz, uint32_t to_hz, bool ok) {
+  apexsdlog::Event e{};
+  e.ms = millis();
+  snprintf(e.call, sizeof e.call, "clk %luM %s", (unsigned long)(to_hz / 1000000), ok ? "ok" : "bad");
+  e.ret = ok;
+  e.sd_khz = (uint16_t)(to_hz / 1000);
+  e.req = from_hz / 1000;
+  apexSdLogPush(e);
+}
+
 static DRESULT apexSdWriteHooked(unsigned char pdrv, const unsigned char* buf, uint32_t sector, unsigned count) {
   DRESULT r = ff_sd_write(pdrv, buf, sector, count);
   if (r == RES_OK) return r;
+  if (g_sd_operating_hz > 4000000 && !g_apex_sd_fast_off) {
+    g_apex_sd_fast_off = true;
+    apexsdlog::Event f = apexSdDiskEvent("fast clk off", r, sector, count, 0);
+    apexSdLogPush(f);
+  }
   for (uint8_t a = 1; a <= 3; ++a) {
     apexsdlog::Event e = apexSdDiskEvent("disk_write", r, sector, count, a);
     apexSdUnstick(&e.busy_ms, &e.status);
@@ -150,3 +169,10 @@ void apexSdHookInstall(uint8_t pdrv) {
 #else
 void apexSdHookInstall(uint8_t) {}
 #endif
+bool apexSdFastClockOn() {
+#if defined(ESP32) && !defined(WADA_WEB) && defined(APEX_EXTRAS) && APEX_EXTRAS && defined(HAS_TDECK_GT911)
+  return g_sd_operating_hz > 4000000;
+#else
+  return false;
+#endif
+}

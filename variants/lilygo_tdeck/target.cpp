@@ -1,3 +1,4 @@
+#include <Preferences.h>
 #include <Arduino.h>
 #include "target.h"
 #include <helpers/HardwareRtcClock.h>
@@ -53,6 +54,14 @@ bool radio_init() {
   // send, which the provider keeps doing until sentences flow. Receivers that do not
   // speak UBX ignore it. Runs before sensors.begin(), whose GPS detect ends in a stop().
   gps.setUbxStandby(true);
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  // APEX 0.4.7: the backup request goes to an M10 only. The receiver found on an earlier
+  // boot (UBX MON-VER, saved by the GPS details code) is known before the first stop().
+  {
+    Preferences p;
+    if (p.begin("apex", true)) { apexGnssChipHint() = p.getUChar("gchip", 0); p.end(); }
+  }
+#endif
 
   // I2C bus recovery: if a peripheral is mid-byte and holding SDA low, clock SCL
   // up to 9 times so it can finish, then leave the lines idle-high.
