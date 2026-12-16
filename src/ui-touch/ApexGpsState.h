@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 namespace apexgps {
 
@@ -202,5 +203,39 @@ class Sky {
     return n;
   }
 };
+
+// ---- 0.4.3: last known and manual positions ------------------------------------------
+// Where "my position" comes from. Only a live GPS fix is ever shared (team/ATAK
+// updates, adverts); the last fix and a hand-set position are drawn gray on the map
+// and never sent as if they were a fix.
+enum PosSource : uint8_t { kPosNone = 0, kPosGps, kPosLast, kPosManual };
+inline PosSource pickPosition(bool gps_fix, bool have_last, bool have_manual) {
+  if (gps_fix) return kPosGps;
+  if (have_manual) return kPosManual;   // the user said where they are: it beats an old fix
+  if (have_last) return kPosLast;
+  return kPosNone;
+}
+inline bool shareable(PosSource s) { return s == kPosGps; }
+
+// A saved fix (epoch seconds, from the clock the GPS set). Older than kLastFixMaxAge it
+// is no longer drawn; age 0..max is drawn gray with its age.
+constexpr uint32_t kLastFixMaxAge = 7u * 24u * 3600u;
+inline bool lastFixUsable(uint32_t fix_epoch, uint32_t now_epoch) {
+  if (!fix_epoch) return false;
+  if (now_epoch < fix_epoch) return fix_epoch - now_epoch <= 300;   // clock a little behind: fine
+  return now_epoch - fix_epoch <= kLastFixMaxAge;
+}
+// Save the running fix to NVS this often (and once when it is lost): flash wear stays tiny.
+constexpr uint32_t kLastFixSaveS = 600;
+inline bool lastFixSaveDue(uint32_t saved_epoch, uint32_t now_epoch) {
+  return !saved_epoch || now_epoch < saved_epoch || now_epoch - saved_epoch >= kLastFixSaveS;
+}
+// "Last fix 2 h ago"
+inline void ageText(char* b, size_t cap, uint32_t age_s) {
+  if (age_s < 90) snprintf(b, cap, "just now");
+  else if (age_s < 3600) snprintf(b, cap, "%u min ago", (unsigned)(age_s / 60));
+  else if (age_s < 48u * 3600u) snprintf(b, cap, "%u h ago", (unsigned)(age_s / 3600));
+  else snprintf(b, cap, "%u d ago", (unsigned)(age_s / 86400));
+}
 
 }  // namespace apexgps

@@ -16,6 +16,7 @@
 
 #include "../ApexTileMath.h"
 #include "../ApexTeam.h"
+#include "../ApexGpsState.h"
 #include "ApexLicenseTexts.h"
 
 static void apexV04Tick();   // apex/ApexV04.inc
@@ -172,7 +173,8 @@ static bool apexTeamShareNow(bool with_cap) {
   if (!g_lv.task) return false;
   const bool fix = g_lv.task->getGpsFix();
   const double la = g_lv.task->getNodeLat(), lo = g_lv.task->getNodeLon();
-  if (!fix || (la == 0.0 && lo == 0.0)) return false;
+  // Only a live GPS fix is shared: never the last known or a hand-set position (0.4.3).
+  if (!apexgps::shareable(apexgps::pickPosition(fix, true, true)) || (la == 0.0 && lo == 0.0)) return false;
   char t[48];
   if (apex::encodeTel(la, lo, g_lv.task->getBattMilliVolts(), t, sizeof t) < 0) return false;
   if (with_cap) {
@@ -203,6 +205,7 @@ static uint32_t s_apex_team_drawn_gen = 0;
 
 static void apexTeamFreeMarkers() {
   for (auto& o : s_apex_team_mk) { if (o && lv_obj_is_valid(o)) lv_obj_del(o); o = nullptr; }
+  apexSelfFreeMarkers();
 }
 
 static void apexFmtAgeMs(char* out, size_t cap, uint32_t now, uint32_t then) {
@@ -214,6 +217,7 @@ static void apexFmtAgeMs(char* out, size_t cap, uint32_t now, uint32_t then) {
 
 static void apexTeamDrawMarkers(lv_obj_t* parent, double cwx, double cwy) {
   apexTeamFreeMarkers();
+  apexSelfDrawMarkers(parent, cwx, cwy);   // 0.4.3: last fix / hand-set position, gray
   // (wadamesh already shows "(c) OpenStreetMap" on the map itself: the ODbL attribution stays.)
   apex::TeamTable& t = apex::teamTable();
   s_apex_team_drawn_gen = t.generation();

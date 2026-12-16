@@ -39,6 +39,8 @@ static void apexLauncherRows(lv_obj_t* card, lv_coord_t inner_w);
 // ---- 0.3 (implementation: apex/ApexV03.inc) ----
 static void apexTeamDrawMarkers(lv_obj_t* parent, double cwx, double cwy);
 static void apexTeamFreeMarkers();
+static void apexSelfDrawMarkers(lv_obj_t* parent, double cwx, double cwy);   // 0.4.3
+static void apexSelfFreeMarkers();
 static const char* apexMapNoTilesText();
 static void apexAboutRows();
 static void apexBuildStorageSettings();

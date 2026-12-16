@@ -29220,6 +29220,7 @@ static const char* sdRemovedAlertText() {
 }
 #endif
 static int       s_sd_format_pending = 0;   // deferred FAT32 format (runs after notice paints)
+static uint32_t  s_sd_format_au = 0;       // APEX 0.4.3: cluster size for the next format (0 = FatFs picks)
 static lv_obj_t* s_fm_fmt_overlay = nullptr; // full-screen "formatting..." notice
 static lv_obj_t* s_fm_actions    = nullptr;  // per-entry action sheet
 static lv_obj_t* s_fm_prompt     = nullptr;  // text-input modal (rename / new folder)
@@ -87295,6 +87296,13 @@ static void touchPanelCmd(uint8_t cmd) {
   SPIClass* const bus = &SPI;
 #else
   static SPIClass* s_cmd_spi = nullptr;
+#if APEX_EXTRAS && defined(HAS_TDECK_GT911) && defined(P_LORA_SCLK)
+  // APEX 0.4.3: the T-Deck's radio SPIClass is already begun on this same controller
+  // (HSPI) and pins. A NEW SPIClass(HSPI)->begin() runs spiStartBus(), which resets the
+  // SPI3 peripheral BEFORE taking the bus mutex, so at the first screen-off it could
+  // corrupt an SD sector write in flight on the other core. Reuse the begun object.
+  if (!s_cmd_spi) s_cmd_spi = tdeckSharedSPI();
+#endif
   if (!s_cmd_spi) {
     s_cmd_spi = new SPIClass(HSPI);                       // same port as the driver's displaySPI
     s_cmd_spi->begin(PIN_TFT_SCL, -1, PIN_TFT_SDA, -1);   // same pins; re-init is idempotent
@@ -90139,6 +90147,9 @@ static bool sdRuntimeLifecycleBusy() {
 #if CAP_EMOJI_PACK_DOWNLOAD
   busy = busy || emojiPackDownloadBusy();               // the emoji pack download writes to the card
 #endif
+#if APEX_EXTRAS
+  busy = busy || apexSdBusy();                          // APEX map download / card test hold a file open
+#endif
 #if CAP_SD || defined(TLORA_PAGER)
   // Before a lifecycle owner requests a backend pause, keep the conservative
   // queued+active gate used by format/reset paths. Once the pause is asserted,
@@ -90489,6 +90500,9 @@ static void sdHealthTick() {
 #endif
 #if CAP_EMOJI_PACK_DOWNLOAD
   if (emojiPackDownloadBusy()) return;   // same for the emoji pack download (#831)
+#endif
+#if APEX_EXTRAS
+  if (apexSdBusy()) return;              // APEX 0.4.3: the map download / card test hold an open file
 #endif
   // Probe when some SD user flagged a failure (rate-limited to 1/5 s), and
   // also on a slow 30 s background cadence — a card yanked while nothing is
@@ -92554,7 +92568,8 @@ void UITask::loop() {
           char drv[3] = { (char)('0' + pdrv), ':', 0 };
           void* work = malloc(4096);                       // f_mkfs scratch (>= FF_MAX_SS)
           if (work) {
-            if (f_mkfs(drv, MC_FM_FAT32, 0, work, 4096) == 0 /*FR_OK*/) {
+            const uint32_t au = s_sd_format_au; s_sd_format_au = 0;
+            if (f_mkfs(drv, MC_FM_FAT32, au, work, 4096) == 0 /*FR_OK*/) {
               sdWriteFatLabel(pdrv, "MESHCOMOD");
               mkfs_ok = true;
               ok = true;
@@ -92596,6 +92611,9 @@ void UITask::loop() {
       fmFmtSize64(s_sd_size, cs, sizeof cs);
       snprintf(done, sizeof done, TR("SD formatted - %s (MESHCOMOD)"), cs);
       showAlert(done, 3500);
+#if APEX_EXTRAS
+      apexAfterFormat();   // Settings > APEX > Storage reads the fresh card
+#endif
     } else {
       s_sd_mounted = false;
       // The backend handshake waits for any current File and preserves queued

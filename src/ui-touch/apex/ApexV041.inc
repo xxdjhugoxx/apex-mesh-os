@@ -167,8 +167,8 @@ static const char* apexGpsStateName(apexgps::State s) {
 // " 3/9" style counts: used / in view (in view only when the receiver reports it).
 static void apexGpsCounts(const ApexGpsNow& g, char* b, size_t cap) {
   const int used = LV_MAX(0, g.used);
-  if (g.sky) snprintf(b, cap, "%d/%d", used, g.view);
-  else snprintf(b, cap, "%d", used);
+  snprintf(b, cap, "%d/%d", used, LV_MAX(0, g.view));   // used / in view: 0/0 = no sky, 0/7 = weak signals
+  (void)g.sky;
 }
 
 // Short state for the map and the Home map tile.
@@ -1184,8 +1184,249 @@ static void apexTzKeep() {
   tzset();
 }
 
+// ======================================================================
+// 0.4.3 GPS: all constellations, last known position (NVS), manual position
+// ======================================================================
+// The T-Deck Plus ships with one of two receivers (target.cpp: "u-blox MIA-M10Q"; the
+// 9600/38400 baud probe exists because units differ): a u-blox M10 (UBX) or a Quectel
+// L76K (PCAS). Each ignores the other's commands, so both are sent, once each time the
+// receiver's stream (re)starts: the battery saver's standby drops the M10's RAM config.
+static uint32_t s_ax_cfg_sent_ms = 0;
+static void apexUbxSend(uint8_t cls, uint8_t id, const uint8_t* pl, uint16_t n) {
+#if APEX_HW && CAP_GPS
+  uint8_t h[6] = { 0xB5, 0x62, cls, id, (uint8_t)(n & 0xFF), (uint8_t)(n >> 8) };
+  uint8_t a = 0, b = 0;
+  for (int i = 2; i < 6; ++i) { a += h[i]; b += a; }
+  for (uint16_t i = 0; i < n; ++i) { a += pl[i]; b += a; }
+  Serial1.write(h, 6); Serial1.write(pl, n); Serial1.write(a); Serial1.write(b);
+#else
+  (void)cls; (void)id; (void)pl; (void)n;
+#endif
+}
+static void apexNmeaSend(const char* body) {
+#if APEX_HW && CAP_GPS
+  uint8_t x = 0;
+  for (const char* p = body; *p; ++p) x ^= (uint8_t)*p;
+  char t[8]; snprintf(t, sizeof t, "*%02X\r\n", x);
+  Serial1.write('$'); Serial1.print(body); Serial1.print(t);
+#else
+  (void)body;
+#endif
+}
+static void apexGpsConfigure() {
+  // u-blox M10: UBX-CFG-VALSET (RAM + battery-backed RAM): GPS, Galileo, BeiDou, GLONASS,
+  // QZSS on, and GSV (satellites in view) on UART1.
+  static const uint8_t kVal[] = {
+    0x00, 0x03, 0x00, 0x00,                       // version 0, layers RAM|BBR
+    0x1F, 0x00, 0x31, 0x10, 0x01,                 // CFG-SIGNAL-GPS_ENA
+    0x21, 0x00, 0x31, 0x10, 0x01,                 // CFG-SIGNAL-GAL_ENA
+    0x22, 0x00, 0x31, 0x10, 0x01,                 // CFG-SIGNAL-BDS_ENA
+    0x24, 0x00, 0x31, 0x10, 0x01,                 // CFG-SIGNAL-QZSS_ENA
+    0x25, 0x00, 0x31, 0x10, 0x01,                 // CFG-SIGNAL-GLO_ENA
+    0xC5, 0x00, 0x91, 0x20, 0x01,                 // CFG-MSGOUT-NMEA_ID_GSV_UART1 = every fix
+  };
+  apexUbxSend(0x06, 0x8A, kVal, sizeof kVal);
+  // Quectel L76K: GPS + BeiDou + GLONASS (bits 1|2|4; the L76K has no Galileo).
+  apexNmeaSend("PCAS04,7");
+#if !WADA_WEB
+  Serial.println("[apex-gps] constellations: UBX VALSET GPS+GAL+BDS+GLO+QZSS, PCAS04,7 sent");
+#endif
+}
+
+// ---- last known position (NVS "apex": lf_lat/lf_lon in 1e-6 degrees, lf_t epoch) ----
+static int32_t  s_ax_lf_lat = 0, s_ax_lf_lon = 0;
+static uint32_t s_ax_lf_t = 0, s_ax_lf_saved_t = 0;
+static int32_t  s_ax_man_lat = 0, s_ax_man_lon = 0;
+static bool     s_ax_man = false;
+static bool     s_ax_pos_loaded = false;
+static bool     s_ax_had_fix = false;
+static uint32_t s_ax_pos_gen = 0;   // bumps when a gray marker changes (map redraw)
+
+static uint32_t apexEpochNow();
+static void apexPosLoad() {
+  if (s_ax_pos_loaded) return;
+#if defined(WADA_WEB)
+  if (getenv("APEX_SIM_POS") && (!s_map_canvas || getActiveTab() != MAP_TAB_INDEX)) return;
+#endif
+  s_ax_pos_loaded = true;
+  Preferences p;
+  if (p.begin("apex", true)) {
+    s_ax_lf_lat = p.getInt("lf_lat", 0); s_ax_lf_lon = p.getInt("lf_lon", 0); s_ax_lf_t = p.getUInt("lf_t", 0);
+    s_ax_man = p.getUChar("man", 0) != 0;
+    s_ax_man_lat = p.getInt("man_lat", 0); s_ax_man_lon = p.getInt("man_lon", 0);
+    p.end();
+  }
+  s_ax_lf_saved_t = s_ax_lf_t;
+#if defined(WADA_WEB)
+  // Simulator: APEX_SIM_POS=last (a fix 2 h ago in Miami) | manual
+  if (const char* sp = getenv("APEX_SIM_POS")) {
+    uint32_t ep = apexEpochNow();
+    if (!ep) ep = (uint32_t)time(nullptr);
+    const int32_t la = (int32_t)lround((s_map_center_lat + 0.0015) * 1e6), lo = (int32_t)lround((s_map_center_lon - 0.002) * 1e6);
+    if (!strcmp(sp, "last")) { s_ax_lf_lat = la; s_ax_lf_lon = lo; s_ax_lf_t = ep - 7200; }
+    if (!strcmp(sp, "manual")) { s_ax_man = true; s_ax_man_lat = la; s_ax_man_lon = lo; }
+  }
+#endif
+  ++s_ax_pos_gen;   // draw what was loaded
+}
+static void apexPosSaveLast() {
+  Preferences p;
+  if (!p.begin("apex", false)) return;
+  p.putInt("lf_lat", s_ax_lf_lat); p.putInt("lf_lon", s_ax_lf_lon); p.putUInt("lf_t", s_ax_lf_t);
+  p.end();
+  s_ax_lf_saved_t = s_ax_lf_t;
+}
+static void apexPosSaveManual() {
+  Preferences p;
+  if (!p.begin("apex", false)) return;
+  p.putUChar("man", s_ax_man ? 1 : 0); p.putInt("man_lat", s_ax_man_lat); p.putInt("man_lon", s_ax_man_lon);
+  p.end();
+  ++s_ax_pos_gen;
+}
+static uint32_t apexEpochNow() {
+  mesh::RTCClock* rtc = the_mesh.getRTCClock();
+  const uint32_t t = rtc ? rtc->getCurrentTime() : 0;
+  return t > ClockFloorRTC::MIN_VALID_EPOCH ? t : 0;
+}
+// Called every tick: keeps the NVS copy of the fix fresh (every 10 min, and when it is lost),
+// clears a hand-set position once the GPS has a real fix, and configures the receiver.
+static void apexPosTick() {
+#if CAP_GPS
+  apexPosLoad();
+  if (!g_lv.task) return;
+  const uint32_t now = millis();
+  const bool raw = g_lv.task->getGpsFix();
+#if CAP_GPS_BAUD_FIND
+  const uint32_t heard = gps.msSinceValidSentence();
+#else
+  const uint32_t heard = UINT32_MAX;
+#endif
+  // the stream (re)started: configure the receiver once
+  static bool s_streaming = false;
+  const bool streaming = heard != UINT32_MAX && heard < 3000;
+  if (streaming && !s_streaming && (!s_ax_cfg_sent_ms || now - s_ax_cfg_sent_ms > 10000)) { s_ax_cfg_sent_ms = now; apexGpsConfigure(); }
+  s_streaming = streaming;
+  const uint32_t ep = apexEpochNow();
+  if (raw) {
+    const double la = g_lv.task->getNodeLat(), lo = g_lv.task->getNodeLon();
+    if (la != 0.0 || lo != 0.0) {
+      s_ax_lf_lat = (int32_t)lround(la * 1e6); s_ax_lf_lon = (int32_t)lround(lo * 1e6);
+      if (ep) s_ax_lf_t = ep;
+      if (ep && apexgps::lastFixSaveDue(s_ax_lf_saved_t, ep)) apexPosSaveLast();
+      if (s_ax_man) { s_ax_man = false; apexPosSaveManual(); }   // a real fix replaces the hand-set one
+    }
+  } else if (s_ax_had_fix && s_ax_lf_t && s_ax_lf_t != s_ax_lf_saved_t) {
+    apexPosSaveLast();                                           // fix lost: keep the newest one
+    ++s_ax_pos_gen;
+  }
+  if (raw != s_ax_had_fix) ++s_ax_pos_gen;
+  s_ax_had_fix = raw;
+#endif
+}
+
+// ---- gray markers on the map: last fix (with its age) or a hand-set position ----
+static lv_obj_t* s_ax_self_mk[2] = {};
+static void apexSelfFreeMarkers() {
+  for (auto& o : s_ax_self_mk) { if (o && lv_obj_is_valid(o)) lv_obj_del(o); o = nullptr; }
+}
+static double s_ax_map_cwx = 0, s_ax_map_cwy = 0;   // the centre drawn last (for "Set my location here")
+static bool s_ax_map_cw_ok = false;
+static void apexSelfDrawMarkers(lv_obj_t* parent, double cwx, double cwy) {
+  apexSelfFreeMarkers();
+  s_ax_map_cwx = cwx; s_ax_map_cwy = cwy; s_ax_map_cw_ok = true;
+#if CAP_GPS
+  apexPosLoad();
+  const bool fix = g_lv.task && g_lv.task->getGpsFix();
+  uint32_t ep = apexEpochNow();
+#if defined(WADA_WEB)
+  if (!ep) ep = (uint32_t)time(nullptr);
+#endif
+  const bool last_ok = s_ax_lf_t && (!ep || apexgps::lastFixUsable(s_ax_lf_t, ep));
+  const apexgps::PosSource src = apexgps::pickPosition(fix, last_ok, s_ax_man);
+  if (src != apexgps::kPosLast && src != apexgps::kPosManual) return;
+  const bool man = src == apexgps::kPosManual;
+  const double la = (man ? s_ax_man_lat : s_ax_lf_lat) / 1e6, lo = (man ? s_ax_man_lon : s_ax_lf_lon) / 1e6;
+  double wx, wy;
+  latLonToWorldPx(la, lo, s_map_zoom, &wx, &wy);
+  const int sx = (int)(wx - cwx + k_map_canvas_w / 2), sy = (int)(wy - cwy + k_map_canvas_h / 2);
+  if (sx < -10 || sx >= k_map_canvas_w + 10 || sy < -10 || sy >= k_map_canvas_h + 10) return;
+  lv_obj_t* o = lv_obj_create(parent);
+  lv_obj_remove_style_all(o);
+  lv_obj_set_size(o, 14, 14);
+  lv_obj_set_pos(o, sx - 7, sy - 7);
+  lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(o, lv_color_hex(0x8A949C), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_set_style_border_color(o, lv_color_hex(0xE6ECF0), LV_PART_MAIN);
+  lv_obj_set_style_border_width(o, 2, LV_PART_MAIN);
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  s_ax_self_mk[0] = o;
+  char age[20], txt[40];
+  if (man) snprintf(txt, sizeof txt, "Set by hand (not GPS)");
+  else if (ep && ep >= s_ax_lf_t) { apexgps::ageText(age, sizeof age, ep - s_ax_lf_t); snprintf(txt, sizeof txt, "Last fix %s", age); }
+  else snprintf(txt, sizeof txt, "Last fix");
+  lv_obj_t* l = lv_label_create(parent);
+  lv_label_set_text(l, txt);
+  lv_obj_set_style_text_font(l, &g_font_12, LV_PART_MAIN);
+  lv_obj_set_style_text_color(l, lv_color_hex(0xC0CCD4), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(l, lv_color_hex(0x03070D), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(l, LV_OPA_80, LV_PART_MAIN);
+  lv_obj_set_style_radius(l, 3, LV_PART_MAIN);
+  lv_obj_set_style_pad_hor(l, 3, LV_PART_MAIN);
+  lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_update_layout(l);
+  const lv_coord_t lw = lv_obj_get_width(l);
+  lv_obj_set_pos(l, sx > k_map_canvas_w * 2 / 3 ? sx - 12 - lw : sx + 12, sy - 8);
+  s_ax_self_mk[1] = l;
+#endif
+}
+
+// ---- "Set my location here": long-press the map ----
+static lv_point_t s_ax_lp_at = {0, 0}, s_ax_lp_down = {0, 0};
+static double s_ax_lp_lat = 0, s_ax_lp_lon = 0;
+static void apexSetHereDo() {
+  s_ax_man_lat = (int32_t)lround(s_ax_lp_lat * 1e6);
+  s_ax_man_lon = (int32_t)lround(s_ax_lp_lon * 1e6);
+  s_ax_man = true;
+  apexPosSaveManual();
+  if (g_lv.task) g_lv.task->showAlert("Location set by hand (gray, never sent as GPS)", 2200);
+  if (s_map_canvas) renderMapTiles();
+}
+static void apexMapLongPressCb(lv_event_t* e) {
+  const lv_event_code_t code = lv_event_get_code(e);
+  lv_indev_t* in = lv_indev_get_act();
+  if (!in) return;
+  if (code == LV_EVENT_PRESSED) { lv_indev_get_point(in, &s_ax_lp_down); return; }
+  if (code != LV_EVENT_LONG_PRESSED || !s_map_canvas || !s_ax_map_cw_ok) return;
+  lv_indev_get_point(in, &s_ax_lp_at);
+  if (LV_ABS(s_ax_lp_at.x - s_ax_lp_down.x) > 8 || LV_ABS(s_ax_lp_at.y - s_ax_lp_down.y) > 8) return;   // a pan, not a hold
+  if (g_lv.task && g_lv.task->getGpsFix()) return;   // a live fix: nothing to set
+  lv_area_t a; lv_obj_get_coords(s_map_canvas, &a);
+  const double wx = s_ax_map_cwx + (s_ax_lp_at.x - a.x1 - k_map_canvas_w / 2);
+  const double wy = s_ax_map_cwy + (s_ax_lp_at.y - a.y1 - k_map_canvas_h / 2);
+  const double n = 256.0 * (double)(1u << s_map_zoom);
+  s_ax_lp_lon = wx / n * 360.0 - 180.0;
+  s_ax_lp_lat = atan(sinh(M_PI * (1.0 - 2.0 * wy / n))) * 180.0 / M_PI;
+  char m[120];
+  snprintf(m, sizeof m, "Set my location here?\n%.5f, %.5f\n\nShown gray, never sent as a GPS fix.", s_ax_lp_lat, s_ax_lp_lon);
+  showConfirm(m, "Set here", apexSetHereDo);
+}
+static void apexMapHookLongPress() {
+  static lv_obj_t* hooked = nullptr;
+  if (!s_map_touch || hooked == s_map_touch || !lv_obj_is_valid(s_map_touch)) return;
+  hooked = s_map_touch;
+  lv_obj_add_event_cb(s_map_touch, apexMapLongPressCb, LV_EVENT_PRESSED, nullptr);
+  lv_obj_add_event_cb(s_map_touch, apexMapLongPressCb, LV_EVENT_LONG_PRESSED, nullptr);
+}
+
 static void apexV041Tick() {
   apexTzKeep();
+  apexPosTick();
+  apexMapHookLongPress();
+  {
+    static uint32_t s_gen_drawn = 0;
+    if (s_gen_drawn != s_ax_pos_gen && s_map_canvas && getActiveTab() == MAP_TAB_INDEX) { s_gen_drawn = s_ax_pos_gen; renderMapTiles(); }
+  }
   if (!s_ax41_anim) s_ax41_anim = lv_timer_create(apexV041AnimCb, 140, nullptr);
   apexTzGpsAskTick();
   apexTzBannerRefresh();
