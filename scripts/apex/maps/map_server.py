@@ -13,7 +13,7 @@
 Read-only, no upstream fetching: a tile that is not in a pack is a 404.
   python3 map_server.py --packs ~/apex-maps/packs --regions ~/apex-maps/packs-v4 --port 8097
 """
-import argparse, html, io, json, os, re, threading
+import argparse, hashlib, html, io, json, os, re, threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 try:
@@ -53,14 +53,40 @@ class Regions:
         out.sort(key=lambda m: (order.get(m["level"], 9), m["name"]))
         return out
 
+    def sha256(self, m):
+        """SHA-256 of a region file, cached in <id>.sha256 ("<hex> <size> <mtime_ns>")."""
+        pm = os.path.join(self.root, m["file"])
+        st = os.stat(pm)
+        cache = os.path.join(self.root, m["id"] + ".sha256")
+        try:
+            hx, size, mt = open(cache).read().split()
+            if int(size) == st.st_size and int(mt) == st.st_mtime_ns and len(hx) == 64:
+                return hx
+        except (OSError, ValueError):
+            pass
+        h = hashlib.sha256()
+        with open(pm, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+        hx = h.hexdigest()
+        with open(cache + ".tmp", "w") as f:
+            f.write("%s %d %d\n" % (hx, st.st_size, st.st_mtime_ns))
+        os.replace(cache + ".tmp", cache)
+        return hx
+
     def catalog(self):
+        # Region lines, then one "#sha256|<id>|<hex>" line per region. The '#' keeps them invisible to
+        # 0.4.x firmware (it skips comment lines and needs exactly 9 fields per region line); the web
+        # installer and newer firmware read them to verify a file.
         lines = ["# APEX Mesh OS regions: id|level|name|w,s,e,n|zmin|zmax|tiles|bytes|built"]
+        sums = []
         for m in self.list():
             w, s_, e, n = m["bbox"]
             name = m["name"].replace("|", "/")[:43]
             lines.append("%s|%s|%s|%.3f,%.3f,%.3f,%.3f|%d|%d|%d|%d|%s" % (
                 m["id"], m["level"], name, w, s_, e, n, m["zmin"], m["zmax"], m["tiles"], m["bytes"], m["built"][:10]))
-        return ("\n".join(lines) + "\n").encode()
+            sums.append("#sha256|%s|%s" % (m["id"], self.sha256(m)))
+        return ("\n".join(lines + sums) + "\n").encode()
 
     def path(self, rid):
         p = os.path.join(self.root or "", rid + ".pmtiles")

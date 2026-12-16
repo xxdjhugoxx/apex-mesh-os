@@ -2225,6 +2225,7 @@ static void apexSim4Tick() {
     s_map_center_lat = 26.12; s_map_center_lon = -80.14;
     setupWizardOpen();
     if (!strcmp(pg, "wizard-time")) setupShowStep(3);
+    else if (!strncmp(pg, "wizard-s", 8)) setupShowStep(atoi(pg + 8));   // installer page pictures
     else if (!strcmp(pg, "wizard-maps")) { s_ax_wz_sub = 0; setupShowStep(4); }
     else { s_ax_wz_sub = 1; s_ax_wz_region = 0; setupShowStep(4); }
   } else if (!strncmp(pg, "map-", 4)) {
