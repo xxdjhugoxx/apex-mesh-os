@@ -16,7 +16,7 @@ static void testClassify() {
   const uint64_t GB = 1000ull * 1000 * 1000;
   // Hugo's case: 15 GB free, 85 MB still to come, the write failed with EIO -> NOT "full".
   CHECK(classify(EIO, 15 * GB, 85ull * 1000 * 1000, true) == kWriteErr);
-  CHECK(strcmp(message(kWriteErr), "SD card write error - tap Retry") == 0);
+  CHECK(strcmp(message(kWriteErr), "SD card write error") == 0);
   // ENOSPC from vfs_fat on a card with room is still a write error (the free count decides).
   CHECK(classify(ENOSPC, 15 * GB, 1000, true) == kWriteErr);
   // Really full: free < need.

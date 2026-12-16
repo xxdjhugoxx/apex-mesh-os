@@ -57,6 +57,20 @@ void ff_diskio_register(BYTE pdrv, const ff_diskio_impl_t* discio_impl)
     s_impls[pdrv] = impl;
 }
 
+/* APEX Mesh OS 0.4.4: swap only the write function of a registered drive, in place (one
+   aligned pointer store), so a task reading the card at that moment never sees a freed table
+   (ff_diskio_register frees and re-allocates it). Returns the previous write function, or
+   NULL if the drive has no driver. Used by src/ui-touch/ApexSdHook.cpp. */
+void* ff_diskio_apex_swap_write(BYTE pdrv, void* write_fn)
+{
+    if (pdrv >= FF_VOLUMES || !s_impls[pdrv]) {
+        return NULL;
+    }
+    void* old = (void*)s_impls[pdrv]->write;
+    s_impls[pdrv]->write = (DRESULT (*)(unsigned char, const unsigned char*, uint32_t, unsigned))write_fn;
+    return old;
+}
+
 DSTATUS ff_disk_initialize (BYTE pdrv)
 {
     return s_impls[pdrv]->init(pdrv);

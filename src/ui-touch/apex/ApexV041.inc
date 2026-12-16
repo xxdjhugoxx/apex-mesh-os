@@ -1324,6 +1324,23 @@ static void apexPosTick() {
 #endif
 }
 
+// 0.4.4: where "around me" is: a live fix, else the hand-set position, else the last fix.
+static bool apexMyPosition(double* lat, double* lon) {
+  apexPosLoad();
+  const bool fix = g_lv.task && g_lv.task->getGpsFix();
+  uint32_t ep = apexEpochNow();
+#if defined(WADA_WEB)
+  if (!ep) ep = (uint32_t)time(nullptr);
+#endif
+  const bool last_ok = s_ax_lf_t && (!ep || apexgps::lastFixUsable(s_ax_lf_t, ep));
+  switch (apexgps::pickPosition(fix, last_ok, s_ax_man)) {
+    case apexgps::kPosGps: *lat = g_lv.task->getNodeLat(); *lon = g_lv.task->getNodeLon(); return true;
+    case apexgps::kPosManual: *lat = s_ax_man_lat / 1e6; *lon = s_ax_man_lon / 1e6; return true;
+    case apexgps::kPosLast: *lat = s_ax_lf_lat / 1e6; *lon = s_ax_lf_lon / 1e6; return true;
+    default: return false;
+  }
+}
+
 // ---- gray markers on the map: last fix (with its age) or a hand-set position ----
 static lv_obj_t* s_ax_self_mk[2] = {};
 static void apexSelfFreeMarkers() {

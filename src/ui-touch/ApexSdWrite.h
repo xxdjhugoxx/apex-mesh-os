@@ -7,7 +7,7 @@
 //   answering, each with its own plain message (0.4.2 said "(full?)" for all of them).
 // - planResume()/rangeIgnored()/lengthOk(): resume from the last good byte over a
 //   plain-HTTP Range request.
-// - retryDelayMs(): 3 automatic retries with backoff, then the user taps Retry.
+// - retryDelayMs(): 3 automatic retries with backoff, then the user taps Retry now.
 // - alignedTake(): bytes to the next chunk boundary, so FatFs writes whole sectors
 //   straight from the bounce buffer (multi-block CMD25) instead of many single-sector
 //   read-modify-writes.
@@ -40,9 +40,9 @@ inline Fail classify(int err, uint64_t free_bytes, uint64_t need_bytes, bool mou
 inline const char* message(Fail f) {
   switch (f) {
     case kFull:     return "SD card full - delete a region or use a bigger card";
-    case kCardGone: return "SD card not answering - reinsert it, then tap Retry";
-    case kBusy:     return "SD card busy - tap Retry";
-    case kWriteErr: return "SD card write error - tap Retry";
+    case kCardGone: return "SD card not answering - reinsert it";
+    case kBusy:     return "SD card busy";
+    case kWriteErr: return "SD card write error";
     default:        return "";
   }
 }

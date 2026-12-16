@@ -40,6 +40,7 @@ extra_flags() {
     test_pmtiles) echo "-I src/ui-touch -I web/third_party/miniz src/ui-touch/PmTiles.cpp web/third_party/miniz/miniz_tinfl.c" ;;
     test_apex_v041) echo "-I src/ui-touch" ;;   # APEX 0.4.1
     test_apex_v043) echo "-I src/ui-touch" ;;   # APEX 0.4.3
+    test_apex_v044) echo "-I src/ui-touch" ;;   # APEX 0.4.4
     test_apex_v04) echo "-I src/ui-touch -I web/third_party/miniz src/ui-touch/PmTiles.cpp web/third_party/miniz/miniz_tinfl.c" ;;   # APEX 0.4
     # The firmware's own FatFs (exFAT on) under the archive reader, compiled as C.
     test_pmtiles_card) echo "-I test/fatfs_fakes -I arch/esp32/fatfs_exfat/src -I src/ui-touch -DCAP_MAP_PMTILES=1 src/ui-touch/PmTilesCard.cpp" ;;   # FatFs objects from prep

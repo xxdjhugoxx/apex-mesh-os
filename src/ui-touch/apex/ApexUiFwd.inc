@@ -41,6 +41,7 @@ static void apexTeamDrawMarkers(lv_obj_t* parent, double cwx, double cwy);
 static void apexTeamFreeMarkers();
 static void apexSelfDrawMarkers(lv_obj_t* parent, double cwx, double cwy);   // 0.4.3
 static void apexSelfFreeMarkers();
+static bool apexMyPosition(double* lat, double* lon);   // 0.4.4: fix, else hand-set, else last fix
 static const char* apexMapNoTilesText();
 static void apexAboutRows();
 static void apexBuildStorageSettings();

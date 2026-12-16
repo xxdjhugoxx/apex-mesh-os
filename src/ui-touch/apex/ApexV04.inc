@@ -23,6 +23,8 @@
 #include "../ApexCatalog.h"
 #include "../ApexSdLayout.h"
 #include "../ApexSdWrite.h"
+#include "../ApexSdHook.h"
+#include <unistd.h>
 #include "../../helpers/ApexTime.h"
 #include "../../helpers/TimeZones.h"
 
@@ -200,12 +202,19 @@ struct ApexDl {
   int fails = 0;
   bool err_stop = false;          // 3 automatic retries used up: the user taps Retry
   volatile bool req_test = false; // Storage > Test card write
+  // 0.4.4: silent recovery after a failed write (apexsdlog::Recovery), per region.
+  apexsdlog::Recovery rec;
+  char rec_id[40] = "";
+  volatile uint8_t action = 0;     // apexsdlog::Action for the supervisor (UI task)
+  volatile bool recover = false;   // next run: reopen, true size, truncate to 8 KB, resume
+  volatile bool quarantine = false;// next run: set the .part aside (bad spot) and start the region again
 };
 static ApexDl s_dl;
 static bool s_ax4_dl_rebuild = false;
 static volatile bool s_ax_sd_busy = false;   // a download or the card test owns the card (see apexSdBusy)
 static bool apexSdBusy() { return s_ax_sd_busy; }
 static char s_ax_test_msg[112] = "";
+static volatile bool s_ax_test_stress = false, s_ax_test_stop = false, s_ax_test_running = false;
 static volatile bool s_ax_test_done = false;   // the Download card's Pause/Resume/Retry row changed
 
 // The fallback server (a build option, e.g. a home server) is used after the configured one did not answer.
@@ -286,7 +295,9 @@ static const char* apexErrnoName(int e) {
     default: return "?";
   }
 }
+static void apexSdFileEvent(const char* call, int ret, int err, size_t req, size_t put, uint64_t off, uint8_t retry);
 static void apexSdLog(const char* call, int ret, int err, size_t req, size_t put, const char* path, uint64_t off) {
+  apexSdFileEvent(call, ret, err, req, put, off, (uint8_t)s_dl.rec.used());
 #if !WADA_WEB
   extern uint32_t g_sd_operating_hz;
   Serial.printf("[apex-sd] %s failed ret=%d errno=%d (%s) req=%u wrote=%u path=%s off=%llu heap=%u int_largest=%u sd_hz=%lu\n",
@@ -355,11 +366,30 @@ static void apexSdLogBus() {
                 s40, s41, (unsigned)SPI3_CLK_OUT_IDX, (unsigned)SPI3_D_OUT_IDX, (unsigned)FSPICLK_OUT_IDX, (unsigned)FSPID_OUT_IDX);
 #endif
 }
+static void apexSdFileEvent(const char* call, int ret, int err, size_t req, size_t put, uint64_t off, uint8_t retry) {
+  apexsdlog::Event e{};
+  e.ms = millis();
+  snprintf(e.call, sizeof e.call, "%s", call);
+  e.ret = (int16_t)ret; e.err = (int16_t)err;
+  e.req = (uint32_t)req; e.put = (uint32_t)put;
+  e.off_kb = (uint32_t)(off / 1024);
+  e.retry = retry;
+#if !WADA_WEB
+  extern uint32_t g_sd_operating_hz;
+  e.sd_khz = (uint16_t)(g_sd_operating_hz / 1000);
+  e.heap_kb = (uint16_t)(ESP.getFreeHeap() / 1024);
+  e.largest_kb = (uint16_t)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
+  mesh::RTCClock* rtc = the_mesh.getRTCClock();
+  e.epoch = rtc ? rtc->getCurrentTime() : 0;
+#endif
+  apexSdLogPush(e);
+}
 static void apexDlFail(uint8_t why, int err, uint64_t need) {
   uint32_t cl = 0;
   const uint64_t fr = apexSdFreeNow(&cl);
   const apexsd::Fail f = (apexsd::Fail)(why ? why : apexsd::classify(err, fr, need, mapSdStorageMounted(), cl ? cl : 32768));
   s_dl.fail = f;
+  s_dl.recover = true;   // the automatic or manual retry starts from the last whole 8 KB on the card
   snprintf(s_dl.msg, sizeof s_dl.msg, "%s (E%d)", apexsd::message(f), err);
 #if !WADA_WEB
   Serial.printf("[apex-sd] classified: %s free=%lld need=%llu\n", apexsd::message(f),
@@ -378,9 +408,50 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
   snprintf(txt, sizeof txt, "%s/region.txt", dir);
   SD.mkdir("/MAPS");
   SD.mkdir(dir);
+  apexSdHookInstall(sdDriveNumber());   // 0.4.4: the write hook (re-registered after any remount)
+  if (strcmp(s_dl.rec_id, r.id)) { snprintf(s_dl.rec_id, sizeof s_dl.rec_id, "%s", r.id); s_dl.rec.reset(); }
+  if (s_dl.quarantine) {
+    // Same spot failed after a remount: the cluster FatFs keeps linking to this file is bad.
+    // Keep that file (and so that cluster) out of use, and fetch the region again.
+    s_dl.quarantine = false;
+    char bad[120];
+    snprintf(bad, sizeof bad, "%s/bad-%lu.part", dir, (unsigned long)millis());
+    const bool ok = SD.rename(part, bad);
+    apexSdFileEvent(ok ? "set aside" : "rename", ok, ok ? 0 : errno, 0, 0, 0, (uint8_t)s_dl.rec.used());
+    if (!ok) SD.remove(part);
+  }
   uint64_t have = 0;
-  { File t = SD.open(part, FILE_READ); if (t) { have = t.size(); t.close(); } }
+  {
+    errno = 0;
+    File t = SD.open(part, FILE_READ);
+    if (t) { have = t.size(); t.close(); }
+    else if (SD.exists(part)) {   // there but cannot be opened: the card needs a remount
+      const int e = errno ? errno : EIO;
+      apexSdFileEvent("reopen", 0, e, 0, 0, 0, (uint8_t)s_dl.rec.used());
+      if (s_dl.rec.onFail(0) == apexsdlog::kShowError) { apexDlFail(0, e, r.bytes); return; }
+      s_dl.action = apexsdlog::kRemountResume; s_dl.recover = true;
+      return;
+    }
+  }
   if (have > r.bytes) { SD.remove(part); have = 0; }
+  if (s_dl.recover && have) {
+    // After a failed write: the true size on the card, cut back to the last whole 8 KB.
+    s_dl.recover = false;
+    const uint64_t keep = apexsdlog::truncateTo(have);
+    if (keep != have) {
+      char full[128];
+      snprintf(full, sizeof full, "/sd%s", part);
+      errno = 0;
+      const int tr = truncate(full, (off_t)keep);
+      apexSdFileEvent("truncate", tr, tr ? errno : 0, (size_t)(have - keep), 0, keep, (uint8_t)s_dl.rec.used());
+      if (tr == 0) have = keep;
+      else {
+        if (s_dl.rec.onFail(have) == apexsdlog::kShowError) { apexDlFail(0, errno ? errno : EIO, r.bytes - have); return; }
+        s_dl.action = apexsdlog::kRemountResume; s_dl.recover = true; return;
+      }
+    }
+  }
+  s_dl.recover = false;
   s_dl.total = r.bytes;
   s_dl.have = have;
   s_dl.run_start_have = have;
@@ -420,7 +491,11 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
     if (!w.f) {
       const int e = errno ? errno : EIO;
       apexSdLog("SD.open", 0, e, 0, 0, part, have);
-      http.end(); apexDlFail(0, e, r.bytes - have); return;
+      http.end();
+      const apexsdlog::Action act = s_dl.rec.onFail(have);
+      if (act == apexsdlog::kShowError) apexDlFail(0, e, r.bytes - have);
+      else { s_dl.action = apexsdlog::kRemountResume; s_dl.recover = true; }
+      return;
     }
     const size_t cap = 32 * 1024;
     uint8_t* buf = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -443,6 +518,7 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
       const int got = st->read(buf, want);
       if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
       if (!apexSdPut(w, buf, (size_t)got)) { wfail = true; break; }
+      s_dl.rec.onProgress(w.off);
       have += (uint64_t)got;
       s_dl.have = have;
       last_data = millis();
@@ -460,7 +536,14 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
       uint64_t on_card = 0;
       { File t = SD.open(part, FILE_READ); if (t) { on_card = t.size(); t.close(); } }
       s_dl.have = on_card;
-      apexDlFail(0, w.err, r.bytes - on_card);
+      const apexsdlog::Action act = s_dl.rec.onFail(w.off);
+      apexSdFileEvent(act == apexsdlog::kShowError ? "give up" : act == apexsdlog::kRemountResume ? "->remount" : act == apexsdlog::kQuarantineRestart ? "->set aside" : "->resume",
+                      0, w.err, 0, 0, on_card, (uint8_t)s_dl.rec.used());
+      if (act == apexsdlog::kShowError) { apexDlFail(0, w.err, r.bytes - on_card); return; }
+      s_dl.action = act;               // silent: the supervisor resumes at once
+      s_dl.recover = true;
+      if (act == apexsdlog::kQuarantineRestart) s_dl.quarantine = true;
+      snprintf(s_dl.msg, sizeof s_dl.msg, "downloading");
       return;
     }
     if (have < r.bytes) return;   // stopped or interrupted: the .part keeps what came
@@ -494,11 +577,22 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
 static inline uint8_t apexTestByte(uint32_t i) { return (uint8_t)(i * 31u + (i >> 9) + 0x5A); }
 static void apexCardTestRun() {
   static const char* kPath = "/MAPS/apex-card-test.bin";
-  const uint32_t kBytes = 1024u * 1024u;
+  // 1 MB quick test, or the stress test: up to 2 GB through the same path (0.4.4).
+  const bool stress = s_ax_test_stress;
+  s_ax_test_stop = false;
+  uint64_t want_bytes = stress ? 2048ull * 1024 * 1024 : 1024u * 1024u;
   s_ax_test_msg[0] = 0;
   if (!mapSdStorageMounted()) { snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "No SD card"); s_ax_test_done = true; return; }
   if (!apexSdBounceReady()) { snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "Test failed: out of memory"); s_ax_test_done = true; return; }
   SD.mkdir("/MAPS");
+  apexSdHookInstall(sdDriveNumber());
+  if (stress) {
+    const uint64_t fr = apexSdFreeNow(nullptr);
+    if (fr != apexsd::kUnknown && fr < want_bytes + 64ull * 1024 * 1024)
+      want_bytes = fr > 128ull * 1024 * 1024 ? (fr - 64ull * 1024 * 1024) & ~(uint64_t)(kAxChunk - 1) : 0;
+    if (!want_bytes) { snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "Stress test: not enough free space"); s_ax_test_done = true; return; }
+  }
+  const uint64_t kBytes = want_bytes;
   uint8_t pat[512];
   ApexSdW w;
   w.path = kPath;
@@ -507,9 +601,15 @@ static void apexCardTestRun() {
   bool ok = (bool)w.f;
   if (!ok) { w.err = errno ? errno : EIO; apexSdLog("SD.open", 0, w.err, 0, 0, kPath, 0); }
   const uint32_t t0 = millis();
-  for (uint32_t o = 0; ok && o < kBytes; o += sizeof pat) {
-    for (uint32_t i = 0; i < sizeof pat; ++i) pat[i] = apexTestByte(o + i);
+  uint32_t shown = 0;
+  for (uint64_t o = 0; ok && o < kBytes && !s_ax_test_stop; o += sizeof pat) {
+    for (uint32_t i = 0; i < sizeof pat; ++i) pat[i] = apexTestByte((uint32_t)o + i);
     ok = apexSdPut(w, pat, sizeof pat);
+    if (stress && millis() - shown > 1000) {
+      shown = millis();
+      snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "Stress test: writing %lu of %lu MB (%lu KB/s)", (unsigned long)(o >> 20),
+               (unsigned long)(kBytes >> 20), (unsigned long)apexsd::kbPerSec(o, millis() - t0));
+    }
   }
   if (ok) ok = apexSdFlush(w);
   if (w.f) w.f.close();
@@ -518,24 +618,30 @@ static void apexCardTestRun() {
   if (!ok) {
     uint32_t cl = 0;
     const apexsd::Fail f = apexsd::classify(w.err, apexSdFreeNow(&cl), kBytes, mapSdStorageMounted(), cl ? cl : 32768);
-    snprintf(res, sizeof res, "Write failed at %lu KB: %s (E%d)", (unsigned long)(w.off / 1024), apexsd::message(f), w.err);
+    snprintf(res, sizeof res, "Write failed at %lu MB: %s (E%d) - see SD error log", (unsigned long)(w.off >> 20), apexsd::message(f), w.err);
   } else {
     const uint32_t t1 = millis();
+    const uint64_t wrote = w.off;   // less than kBytes if the stress test was stopped
     File t = SD.open(kPath, FILE_READ);
-    uint32_t o = 0;
-    bool same = (bool)t && t.size() == kBytes;
-    while (same && o < kBytes) {
+    uint64_t o = 0;
+    uint32_t shown = 0;
+    bool same = (bool)t && (uint64_t)t.size() == wrote;
+    while (same && o < wrote) {
       const int n = t.read(s_ax_bounce, kAxChunk);
       if (n <= 0) { same = false; apexSdLog("File.read", n, errno, kAxChunk, 0, kPath, o); break; }
-      for (int i = 0; i < n; ++i) if (s_ax_bounce[i] != apexTestByte(o + (uint32_t)i)) { same = false; break; }
+      for (int i = 0; i < n; ++i) if (s_ax_bounce[i] != apexTestByte((uint32_t)o + (uint32_t)i)) { same = false; break; }
       if (!same) apexSdLog("compare", 0, EIO, (size_t)n, 0, kPath, o);
       o += (uint32_t)n;
+      if (stress && millis() - shown > 1000) {
+        shown = millis();
+        snprintf(s_ax_test_msg, sizeof s_ax_test_msg, "Stress test: checking %lu of %lu MB", (unsigned long)(o >> 20), (unsigned long)(wrote >> 20));
+      }
       vTaskDelay(1);
     }
     if (t) t.close();
     const uint32_t tr = millis() - t1;
-    if (same) snprintf(res, sizeof res, "Card OK - write %lu KB/s, read %lu KB/s",
-                       (unsigned long)apexsd::kbPerSec(kBytes, tw), (unsigned long)apexsd::kbPerSec(kBytes, tr));
+    if (same) snprintf(res, sizeof res, "%s%lu MB OK - write %lu KB/s, read %lu KB/s", s_ax_test_stop ? "Stopped: " : "Card OK: ",
+                       (unsigned long)(wrote >> 20), (unsigned long)apexsd::kbPerSec(wrote, tw), (unsigned long)apexsd::kbPerSec(wrote, tr));
     else snprintf(res, sizeof res, "Read-back failed at %lu KB: the card returned other data", (unsigned long)(o / 1024));
   }
   if (SD.exists(kPath) && !SD.remove(kPath)) apexSdLog("SD.remove", 0, errno, 0, 0, kPath, 0);
@@ -572,6 +678,7 @@ static void apexWorker4Fn(void*) {
       s_dl.req_dl = false;
       s_dl.installed = false;
       s_dl.fail = apexsd::kNone;
+      s_dl.action = apexsdlog::kResume;
       apexSdLogBus();
       s_ax_sd_busy = true;
       apexDlRun(http, cl);
@@ -637,6 +744,20 @@ static void apexMapUseSd4() {
 #endif
 }
 
+// 0.4.4: unmount + mount the card again (UI task; only when no other SD user holds a file).
+// False: busy right now, try again on the next tick.
+static bool apexSdRemount() {
+#if APEX_HW && defined(HAS_TDECK_GT911)
+  if (sdRuntimeLifecycleBusy()) return false;
+  fmSdUnmount();
+  const bool ok = fmSdTryMount();
+  mapNoteStorageChanged();
+  apexSdFileEvent(ok ? "remount ok" : "remount", ok, ok ? 0 : ENODEV, 0, 0, 0, (uint8_t)s_dl.rec.used());
+  if (ok) apexSdHookInstall(sdDriveNumber());
+#endif
+  return true;
+}
+
 // Supervisor (UI thread, ~1 s): joins home Wi-Fi when needed, runs the queue, pauses on a
 // low battery, keeps the screen on if asked, turns Wi-Fi back off if it turned it on.
 static void apexDlTick() {
@@ -696,6 +817,10 @@ static void apexDlTick() {
           apexNoteMapDone(s_dl.msg);   // the lock screen's list
           s_dl.next_try_ms = now + 1000;
           if (!s_c4.nq) { release_wifi(); snprintf(s_dl.msg, sizeof s_dl.msg, "all downloads done"); }
+        } else if (!s_dl.fail && s_dl.recover) {
+          // 0.4.4 silent recovery: no message, resume at once (after a remount if asked).
+          if (s_dl.action == apexsdlog::kRemountResume && !apexSdRemount()) s_dl.next_try_ms = now + 1500;   // card busy: next tick
+          else { s_dl.action = apexsdlog::kResume; s_dl.next_try_ms = now + 300; }
         } else if (s_dl.fail) {
           // A card write failed: 3 automatic retries (5 s, 15 s, 45 s), each resuming from the
           // last byte on the card; then stop and let the user tap Retry. A full card is not retried.
@@ -1030,8 +1155,15 @@ static apexsd::FormatGate s_ax_fmt_gate;
 
 static void apexStorageTestTick() {
 #if APEX_HW && CAP_MAP_PMTILES
-  if (!s_ax_test_done) return;
+  if (!s_ax_test_done) {
+    if (s_ax_test_running && s_ax_test_stress && s_ax_test_msg[0] && s_ax4_test_lbl && lv_obj_is_valid(s_ax4_test_lbl)) {
+      static uint32_t t = 0;
+      if (millis() - t > 1000) { t = millis(); lv_label_set_text(s_ax4_test_lbl, s_ax_test_msg); }
+    }
+    return;
+  }
   s_ax_test_done = false;
+  s_ax_test_running = false;
   if (s_ax4_test_lbl && lv_obj_is_valid(s_ax4_test_lbl)) lv_label_set_text(s_ax4_test_lbl, s_ax_test_msg);
   else s_ax4_test_lbl = nullptr;
   if (g_lv.task) g_lv.task->showAlert(s_ax_test_msg, 3500);
@@ -1042,7 +1174,16 @@ static void apexCardTestCb(lv_event_t* e) {
 #if APEX_HW && CAP_MAP_PMTILES
   if (s_dl.state == AXD_RUN) { if (g_lv.task) g_lv.task->showAlert("Pause the map download first", 2200); return; }
   if (!mapSdStorageMounted()) { if (g_lv.task) g_lv.task->showAlert("No SD card", 1600); return; }
-  if (s_ax4_test_lbl && lv_obj_is_valid(s_ax4_test_lbl)) lv_label_set_text(s_ax4_test_lbl, "Testing: writing 1 MB, then reading it back...");
+  const bool stress = (intptr_t)lv_event_get_user_data(e) == 1;
+  if (s_ax_test_running) {   // the same row stops a running stress test
+    if (s_ax_test_stress) s_ax_test_stop = true;
+    return;
+  }
+  s_ax_test_stress = stress;
+  s_ax_test_running = true;
+  if (s_ax4_test_lbl && lv_obj_is_valid(s_ax4_test_lbl))
+    lv_label_set_text(s_ax4_test_lbl, stress ? "Stress test: 2 GB written, read back, deleted (about 2 hours). Tap again to stop."
+                                             : "Testing: writing 1 MB, then reading it back...");
   s_dl.req_test = true;
   apexWorker4Kick();
 #else
@@ -1089,6 +1230,89 @@ static void apexAfterFormat() {
   apexMapsChanged();
 }
 
+// ---- 0.4.4: SD error log (Settings > APEX > Storage) ----
+static void apexSdLogSave() {
+  static uint8_t blob[apexsdlog::kBlobBytes];
+  apexsdlog::Ring r;
+  apexSdLogCopy(&r);
+  const size_t n = r.save(blob, sizeof blob);
+  Preferences p;
+  if (n && p.begin("apex", false)) { p.putBytes("sdlog", blob, n); p.end(); }
+}
+static void apexSdLogLoad() {
+  static uint8_t blob[apexsdlog::kBlobBytes];
+  Preferences p;
+  if (!p.begin("apex", true)) return;
+  const size_t n = p.getBytesLength("sdlog") == sizeof blob ? p.getBytes("sdlog", blob, sizeof blob) : 0;
+  p.end();
+  if (n) apexSdLogRestore(blob, (unsigned)n);
+}
+static lv_obj_t* s_ax_sdlog_page = nullptr;
+static void apexSdLogClose() {
+  if (s_ax_sdlog_page) popupClose(&s_ax_sdlog_page);
+  settingsSubPageClose(apexSdLogClose);
+}
+static void apexSdLogOpen();
+static void apexSdLogClearCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  apexSdLogClear();
+  apexSdLogSave();
+  lv_async_call([](void*) { apexSdLogOpen(); }, nullptr);   // rebuild, not from inside this button
+}
+// Settings > Storage > SD error log: a scrolling page, newest first, with Clear log.
+static void apexSdLogOpen() {
+  apexSdLogClose();
+  static apexsdlog::Ring r;
+  apexSdLogCopy(&r);
+  s_ax_sdlog_page = settingsSubPageOpen("SD error log", apexSdLogClose);
+  const lv_coord_t sw = lv_disp_get_hor_res(nullptr);
+  lv_obj_t* list = lv_obj_create(s_ax_sdlog_page);
+  lv_obj_remove_style_all(list);
+  lv_obj_set_size(list, sw - 12, lv_obj_get_height(s_ax_sdlog_page) - 12);
+  lv_obj_set_pos(list, 6, 6);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(list, 6, LV_PART_MAIN);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  const uint32_t now_ms = millis();
+  mesh::RTCClock* rtc = the_mesh.getRTCClock();
+  uint32_t now_ep = rtc ? rtc->getCurrentTime() : 0;
+#if defined(WADA_WEB)
+  now_ep = (uint32_t)time(nullptr);
+#endif
+  char ln[112];
+  snprintf(ln, sizeof ln, r.size() ? "Last %d SD events, newest first. Kept in the T-Deck, not on the card." : "No SD errors recorded.", r.size());
+  lv_obj_t* h = lv_label_create(list);
+  lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(h, sw - 20);
+  lv_label_set_text(h, ln);
+  lv_obj_set_style_text_color(h, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
+  for (int i = 0; i < r.size(); ++i) {
+    const apexsdlog::Event& ev = r.newest(i);
+    uint32_t age = UINT32_MAX;
+    if (ev.epoch && now_ep >= ev.epoch) age = now_ep - ev.epoch;
+    else if (!ev.epoch && ev.ms && now_ms >= ev.ms) age = (now_ms - ev.ms) / 1000;
+    apexsdlog::line(ev, age, ln, sizeof ln);
+    lv_obj_t* l = lv_label_create(list);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, sw - 20);
+    lv_label_set_text(l, ln);
+    lv_obj_set_style_text_font(l, &g_font_12, LV_PART_MAIN);
+  }
+  if (r.size()) {
+    lv_obj_t* b = lv_btn_create(list);
+    lv_obj_set_size(b, sw - 20, SC(36));
+    styleButton(b);
+    lv_obj_add_event_cb(b, apexSdLogClearCb, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t* t = lv_label_create(b);
+    lv_label_set_text(t, "Clear log");
+    lv_obj_center(t);
+  }
+}
+static void apexSdLogCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  lv_async_call([](void*) { apexSdLogOpen(); }, nullptr);
+}
+
 static void apexBuildStorageSettings() {
   if (!s_sd4.valid) apexSd4Request();
   if (apexSdWastes()) {
@@ -1107,7 +1331,9 @@ static void apexBuildStorageSettings() {
   setActionRow(c, UI_ICON_REFRESH_CW, "Check the card again", nullptr, apexStorage4RefreshCb);
   lv_obj_t* ct = setCard("Card tools");
   s_ax4_test_lbl = setNote(ct, s_ax_test_msg[0] ? s_ax_test_msg : "Test card write: 1 MB written, read back and deleted, using the map download's own path.\nFormat card: FAT32, erases the card.");
-  setActionRow(ct, UI_ICON_REFRESH_CW, "Test card write", nullptr, apexCardTestCb);
+  setActionRow(ct, UI_ICON_REFRESH_CW, "Test card write", nullptr, apexCardTestCb, (void*)(intptr_t)0);
+  setActionRow(ct, UI_ICON_TIMER, "Card stress test (2 GB)", "About 2 hours; tap again to stop", apexCardTestCb, (void*)(intptr_t)1);
+  setActionRow(ct, UI_ICON_FILE_TEXT, "SD error log", nullptr, apexSdLogCb);
   setActionRow(ct, UI_ICON_X, "Format card", nullptr, apexFormatCardCb, nullptr, SET_DANGER, false);
   lv_obj_t* c2 = setCard("What the card holds");
   setNote(c2, "Offline maps: /MAPS/<region>/<region>.pmtiles, one file per region.\n"
@@ -1165,6 +1391,10 @@ static void apexDl4Text(char* b, size_t cap) {
   const char* st = s_c4.dl_paused ? "paused" : s_dl.state == AXD_RUN ? "downloading" : s_dl.state == AXD_WAIT_WIFI ? "joining Wi-Fi" : "waiting";
   int n = snprintf(b, cap, "%s: %u%%\n%s of %s%s%s\n%s%s%s", r.name, pct, h, t, rate, left, st,
                    s_dl.msg[0] && strcmp(s_dl.msg, st) ? " - " : "", s_dl.msg[0] && strcmp(s_dl.msg, st) ? s_dl.msg : "");
+  if (s_dl.fail && n > 0 && (size_t)n < cap) {
+    const apexsdlog::DlUi u = apexsdlog::dlUi(true, s_c4.dl_paused, s_dl.next_try_ms, millis());
+    if (u.countdown_s) n += snprintf(b + n, cap - n, "\nRetrying in %lu s", (unsigned long)u.countdown_s);
+  }
   if (s_c4.nq > 1 && n > 0 && (size_t)n < cap) snprintf(b + n, cap - n, "\nThen: %d more region%s", s_c4.nq - 1, s_c4.nq > 2 ? "s" : "");
 }
 
@@ -1230,6 +1460,20 @@ static void apexDlPauseCb(lv_event_t* e) {
   s_c4.dl_paused = !s_c4.dl_paused;
   if (s_c4.dl_paused) s_dl.stop = true;
   else { s_dl.fails = 0; s_dl.err_stop = false; s_dl.msg[0] = 0; }   // Retry / Resume: three fresh automatic retries
+  s_dl.next_try_ms = millis();
+  apexCfg4Save();
+  apexMapsPageRebuild();
+}
+// "Retry now": any error on screen has this button (0.4.4); a fresh set of silent recoveries.
+static void apexDlRetryNowCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  s_c4.dl_paused = false;
+  s_dl.err_stop = false;
+  s_dl.fails = 0;
+  s_dl.fail = 0;
+  s_dl.rec.reset();
+  s_dl.recover = true;
+  snprintf(s_dl.msg, sizeof s_dl.msg, "retrying");
   s_dl.next_try_ms = millis();
   apexCfg4Save();
   apexMapsPageRebuild();
@@ -1355,14 +1599,36 @@ static void apexPickerOpen(int level) {
   }
   int idx[kAxCatMax];
   int k = 0;
+  bool no_pos = false;
   if (level < 0) {
-    double la = s_map_center_lat, lo = s_map_center_lon;
-    if (g_lv.task && g_lv.task->getGpsFix()) { la = g_lv.task->getNodeLat(); lo = g_lv.task->getNodeLon(); }
-    k = apex::aroundMe(s_ax_cat, s_ax_cat_n, la, lo, idx, kAxCatMax);
+    // GPS fix, else a hand-set position, else the last fix (0.4.4). Never the map's default centre.
+    double la = 0, lo = 0;
+    if (apexMyPosition(&la, &lo)) k = apex::aroundMe(s_ax_cat, s_ax_cat_n, la, lo, idx, kAxCatMax);
+    else no_pos = true;
   } else {
     for (int i = 0; i < s_ax_cat_n; ++i) if (s_ax_cat[i].level == level) idx[k++] = i;
   }
-  if (!k) {
+  if (no_pos) {
+    lv_obj_t* l = lv_label_create(list);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, sw - 20);
+    lv_label_set_text(l, apexsdlog::aroundMeNoPosText());
+    lv_obj_set_style_text_color(l, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
+    static const char* kAlt[] = { "Pick a County instead", "Pick a State instead" };
+    for (int a = 0; a < 2; ++a) {
+      lv_obj_t* b = lv_btn_create(list);
+      lv_obj_set_size(b, sw - 20, SC(36));
+      styleButton(b);
+      lv_obj_add_event_cb(b, [](lv_event_t* ev) {
+        if (lv_event_get_code(ev) != LV_EVENT_CLICKED) return;
+        // The picker page is rebuilt: never from inside this button's own event.
+        lv_async_call([](void* u) { apexPickerOpen((int)(intptr_t)u); }, lv_event_get_user_data(ev));
+      }, LV_EVENT_CLICKED, (void*)(intptr_t)(1 + a));
+      lv_obj_t* t = lv_label_create(b);
+      lv_label_set_text(t, kAlt[a]);
+      lv_obj_center(t);
+    }
+  } else if (!k) {
     lv_obj_t* l = lv_label_create(list);
     lv_label_set_text(l, s_ax_cat_n ? "Nothing on the server for this yet." : "Tap Check server first.");
     lv_obj_set_style_text_color(l, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
@@ -1414,7 +1680,9 @@ static void apexBuildMapsSettings() {
     char b[300]; apexDl4Text(b, sizeof b);
     lv_label_set_text(s_ax4_dl_lbl, b);
     if (s_c4.nq) {
-      setActionRow(c, s_c4.dl_paused ? UI_ICON_REFRESH_CW : UI_ICON_TIMER, s_c4.dl_paused ? (s_dl.err_stop ? "Retry" : "Resume") : "Pause", nullptr, apexDlPauseCb, nullptr, SET_NORMAL, false);
+      if (apexsdlog::dlUi(s_dl.fail != 0, s_c4.dl_paused, s_dl.next_try_ms, millis()).retry_now)
+        setActionRow(c, UI_ICON_REFRESH_CW, "Retry now", nullptr, apexDlRetryNowCb, nullptr, SET_NORMAL, false);
+      setActionRow(c, s_c4.dl_paused ? UI_ICON_REFRESH_CW : UI_ICON_TIMER, s_c4.dl_paused ? "Resume" : "Pause", nullptr, apexDlPauseCb, nullptr, SET_NORMAL, false);
       setActionRow(c, UI_ICON_X, "Cancel this download", nullptr, apexDlCancelCb, nullptr, SET_DANGER, false);
       setSwitchRow(c, "Keep the screen on", "While a region downloads. Downloads pause below 20% battery unless charging, and resume by themselves.",
                    s_c4.keep_awake, apexKeepAwakeCb);
@@ -1915,6 +2183,20 @@ static void apexSim4Seed() {
     s_dl.run_start_ms = millis() > 52000 ? millis() - 52000 : 1;
     snprintf(s_dl.msg, sizeof s_dl.msg, "downloading");
   }
+  if (pg && !strcmp(pg, "map-dl-err")) {   // 0.4.4: an error on screen: countdown + Retry now
+    s_c4.nq = 1; s_c4.q[0] = s_ax_cat[0];
+    s_dl.state = AXD_IDLE; s_dl.total = s_c4.q[0].bytes; s_dl.have = 123000000ull;
+    s_dl.fail = apexsd::kWriteErr; s_dl.fails = 1; s_dl.next_try_ms = millis() + 15000;
+    snprintf(s_dl.msg, sizeof s_dl.msg, "%s", apexsd::message(apexsd::kWriteErr));
+  }
+  if (pg && !strcmp(pg, "sdlog")) {   // 0.4.4: a few logged events
+    apexsdlog::Event e{};
+    const uint32_t now = (uint32_t)time(nullptr);
+    e = {}; e.epoch = now - 340; snprintf(e.call, sizeof e.call, "disk_write"); e.ret = 1; e.lba = 251904; e.req = 16; e.busy_ms = 612; e.status = 0; e.retry = 1; e.sd_khz = 4000; apexSdLogPush(e);
+    e = {}; e.epoch = now - 339; snprintf(e.call, sizeof e.call, "dw ok"); e.lba = 251904; e.req = 16; e.retry = 1; e.sd_khz = 4000; apexSdLogPush(e);
+    e = {}; e.epoch = now - 120; snprintf(e.call, sizeof e.call, "File.write"); e.err = 5; e.req = 8192; e.put = 0; e.off_kb = 120112; e.retry = 0; e.heap_kb = 61; e.sd_khz = 4000; apexSdLogPush(e);
+    e = {}; e.epoch = now - 119; snprintf(e.call, sizeof e.call, "truncate"); e.req = 4096; e.off_kb = 120104; e.retry = 1; apexSdLogPush(e);
+  }
   snprintf(s_cfg_apex.map_srv, sizeof s_cfg_apex.map_srv, "192.168.x.x:8097");
   snprintf(s_cfg_apex.map_ssid, sizeof s_cfg_apex.map_ssid, "HomeWiFi");
 }
@@ -1929,7 +2211,10 @@ static void apexSim4Tick() {
   apexSim4Seed();
   if (apexSim41Open(pg)) return;
   if (!strcmp(pg, "storage4")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_STORAGE); }
-  else if (!strcmp(pg, "maps4")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); }
+  else if (!strcmp(pg, "maps4") || !strcmp(pg, "map-dl-err")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); }
+  else if (!strcmp(pg, "sdlog")) {
+    closeAppDrawer(); openSettingsCategory(CAT_APEX_STORAGE); apexSdLogOpen();
+  }
   else if (!strcmp(pg, "picker")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); s_map_center_lat = 26.12; s_map_center_lon = -80.14; apexPickerOpen(-1); }
   else if (!strcmp(pg, "clock")) { closeAppDrawer(); openSettingsCategory(CAT_CLOCK); }
 #if CAP_SCREENSAVER
@@ -1965,11 +2250,16 @@ static void apexV04Tick() {
 #endif
   apexDlTick();
   apexV041Tick();   // 0.4.1: asks before setting a zone from GPS (replaces apexTzAutoTick's silent pick)
+  {
+    static uint8_t s_fail_shown = 0;
+    if (s_dl.fail != s_fail_shown) { s_fail_shown = s_dl.fail; s_ax4_dl_rebuild = true; }   // Retry now row appears/goes
+  }
   if (s_ax4_dl_lbl && lv_obj_is_valid(s_ax4_dl_lbl)) {
     char b[300]; apexDl4Text(b, sizeof b); lv_label_set_text(s_ax4_dl_lbl, b);
     if (s_ax4_dl_rebuild) { s_ax4_dl_rebuild = false; apexMapsPageRebuild(); }
   } else { s_ax4_dl_lbl = nullptr; s_ax4_dl_rebuild = false; }
   apexStorageTestTick();
+  if (apexSdLogTakeDirty()) apexSdLogSave();   // NVS, never the card
   if (s_ax4_sd_lbl && lv_obj_is_valid(s_ax4_sd_lbl)) {
     char b[600]; apexSd4Text(b, sizeof b); lv_label_set_text(s_ax4_sd_lbl, b);
     if (s_ax4_sd_shown_gen != s_ax_inst_gen && apexSdWastes()) { s_ax4_sd_shown_gen = s_ax_inst_gen; openSettingsCategory(CAT_APEX_STORAGE); }
@@ -2009,6 +2299,7 @@ static void apexV04Tick() {
 
 static void apexV04Init() {
   apexCfg4Load();
+  apexSdLogLoad();   // 0.4.4: the SD error log survives reboots
 #if defined(APEX_TZ_DEFAULT_ID)
   // This build's zone (e.g. US Eastern), once: replaces the old European default on a device
   // updated from 0.3, and marks the zone as chosen so GPS does not second-guess it.
