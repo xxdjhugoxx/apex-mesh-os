@@ -1,3 +1,5 @@
 # MeshCore's well-known PUBLIC channel key (published in MeshCore docs) in a unit test, not a secret
 005298798e68f4bffc1b1f47c1c5ff376f59a63e:test/test_apex_privacy.cpp:generic-api-key:105
 005298798e68f4bffc1b1f47c1c5ff376f59a63e:test/test_apex_privacy.cpp:generic-api-key:107
+# FloridaMesh community channel key, published by Florida Mesh (areyoumeshingwith.us) for anyone to join; Hugo asked for it in the built-in Florida directory (0.4.7). Share-URL unit test.
+c9db255660b599031fe3d7c113357b694ccfb2be:test/test_apex_channels.cpp:generic-api-key:110
