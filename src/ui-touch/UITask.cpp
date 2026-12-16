@@ -31317,7 +31317,11 @@ static void sdWriteFatLabel(uint8_t pdrv, const char* label) {
 static void fmSdLongPressFormatCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
   s_confirm_owner_next = true;
+#if APEX_EXTRAS
+  showConfirm("Reformat the SD card as APEX (FAT32)?\nALL data on the card will be erased.", TR("Format"), fmSdDoFormat);
+#else
   showConfirm(TR("Reformat SD as MESHCOMOD (FAT32)?\nALL data on the card will be erased."), TR("Format"), fmSdDoFormat);
+#endif
 }
 
 #endif  // HAS_TDECK_GT911 || HAS_THINKNODE_M9 (microSD mount/format helpers)
@@ -58343,6 +58347,9 @@ static void bgTheme() {
 #if defined(DOC_CAPTURE) && defined(DOC_BG)
   s_bg_kind = DOC_BG;   // capture builds: a background without touching the setting
 #endif
+#if defined(WADA_WEB) && APEX_EXTRAS
+  if (getenv("APEX_SIM_PLAIN_BG")) s_bg_kind = TOUCH_BG_NONE;   // simulator, installer screenshots only: plain dark
+#endif
 #if !CAP_BG_IMAGE
   if (s_bg_kind == TOUCH_BG_IMAGE) s_bg_kind = TOUCH_BG_AURORA;
 #endif
@@ -75169,6 +75176,9 @@ static void setupFillRegionList() {
     lv_obj_set_width(l, rw - 16);
     lv_obj_set_style_text_font(l, &g_font_14, LV_PART_MAIN);
     lv_obj_align(l, LV_ALIGN_LEFT_MID, 8, 0);
+ #if APEX_EXTRAS
+    if (i == s_setup_region_sel) { lv_obj_update_layout(s_setup_region_list); lv_obj_scroll_to_view(r, LV_ANIM_OFF); }   // the picked region in view
+#endif
   }
 }
 
@@ -75346,6 +75356,9 @@ static void setupWizardMaybeOpen() {
   if (g_sd_fallback_boot) return;   // not a new device: sdFallbackNotice() runs once Home is built
 #endif
   if (touchPrefsGetSetupDone()) return;
+#if defined(WADA_WEB) && APEX_EXTRAS
+  { const char* pg = getenv("APEX_SIM_PAGE"); if (pg && strncmp(pg, "wizard-", 7)) return; }   // simulator pictures of other pages
+#endif
   // Bluetooth stays as it booted (on by default), like stock MeshCore: a fresh
   // install that forced it off was invisible to the phone app (#416). Step 3's
   // switch shows it as it is; Skip leaves it so.
@@ -92731,7 +92744,11 @@ void UITask::loop() {
           if (work) {
             const uint32_t au = s_sd_format_au; s_sd_format_au = 0;
             if (f_mkfs(drv, MC_FM_FAT32, au, work, 4096) == 0 /*FR_OK*/) {
+#if APEX_EXTRAS
+              sdWriteFatLabel(pdrv, "APEX");        // the drive name on a computer (the meshcomod data folder stays)
+#else
               sdWriteFatLabel(pdrv, "MESHCOMOD");
+#endif
               mkfs_ok = true;
               ok = true;
             }

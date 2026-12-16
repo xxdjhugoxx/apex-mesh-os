@@ -2606,6 +2606,7 @@ static void apexSim4Seed() {
   }
   snprintf(s_cfg_apex.map_srv, sizeof s_cfg_apex.map_srv, "192.168.x.x:8097");
   snprintf(s_cfg_apex.map_ssid, sizeof s_cfg_apex.map_ssid, "HomeWiFi");
+  if (getenv("APEX_SIM_PLAIN_BG")) { touchPrefsSetTimezone(3); applyTimeOffsetNow(); }   // installer pictures: US Eastern clock
 }
 static void apexSim4Tick() {
   static uint32_t t0 = millis();
@@ -2638,8 +2639,20 @@ static void apexSim4Tick() {
     closeAppDrawer();
     s_map_center_lat = 26.12; s_map_center_lon = -80.14;
     setupWizardOpen();
+    // Installer pictures: real sample data (US/Canada radio preset, US Eastern, HomeWiFi).
+    for (int i = 0; i < (int)k_mesh_radio_preset_count; ++i)
+      if (!strcmp(k_mesh_radio_presets[i].label, "US/Canada")) s_setup_region_sel = i;
+    s_ax_wz_zone = 3;   // TimeZones: US Eastern
+    touchPrefsSetTimezone(3); applyTimeOffsetNow();
     if (!strcmp(pg, "wizard-time")) setupShowStep(3);
-    else if (!strncmp(pg, "wizard-s", 8)) setupShowStep(atoi(pg + 8));   // installer page pictures
+    else if (!strncmp(pg, "wizard-s", 8)) {   // installer page pictures
+      s_ax_wz_sub = 0;
+      setupShowStep(atoi(pg + 8));
+      if (s_ax_wz_pwd && lv_obj_is_valid(s_ax_wz_pwd)) {   // shows as dots only
+        lv_textarea_set_password_show_time(s_ax_wz_pwd, 0);
+        lv_textarea_set_text(s_ax_wz_pwd, "example-pass");
+      }
+    }
     else if (!strcmp(pg, "wizard-maps")) { s_ax_wz_sub = 0; setupShowStep(4); }
     else if (!strcmp(pg, "wizard-channels")) { s_ax_wz_sub = 0; setupShowStep(4); apexWzChannels(); }
     else { s_ax_wz_sub = 1; s_ax_wz_region = 0; setupShowStep(4); }

@@ -33,7 +33,7 @@ namespace {
 // board's GPS, once allowed) the whole neighbourhood moves there, same offsets, so the
 // map and the distances look like a real mesh around them (kept for the next visit).
 const int32_t SELF_LAT = 52372800, SELF_LON = 4893400;
-const char* NODE_NAME = "Kaj T-Deck";
+const char* NODE_NAME = "My T-Deck";   // APEX: installer screenshots
 
 struct DemoContact { const char* name; uint8_t type; bool fav; bool direct; uint32_t age_s; double dlat, dlon; };
 const DemoContact k_contacts[] = {
