@@ -218,6 +218,7 @@ static void apexFmtAgeMs(char* out, size_t cap, uint32_t now, uint32_t then) {
 static void apexTeamDrawMarkers(lv_obj_t* parent, double cwx, double cwy) {
   apexTeamFreeMarkers();
   apexSelfDrawMarkers(parent, cwx, cwy);   // 0.4.3: last fix / hand-set position, gray
+  apexPinsDraw(parent, cwx, cwy);          // 0.4.5: pins
   // (wadamesh already shows "(c) OpenStreetMap" on the map itself: the ODbL attribution stays.)
   apex::TeamTable& t = apex::teamTable();
   s_apex_team_drawn_gen = t.generation();

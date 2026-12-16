@@ -809,6 +809,7 @@ static void apexDlTick() {
         if (s_dl.installed) {
           s_dl.installed = false;
           s_dl.fails = 0; s_dl.err_stop = false;
+          if (s_c4.nq) apexLastRegionSet(s_c4.q[0].id);   // 0.4.5: the map opens here without GPS
           if (s_c4.nq) { memmove(&s_c4.q[0], &s_c4.q[1], sizeof(apex::Region) * (s_c4.nq - 1)); --s_c4.nq; }
           apexCfg4Save();
           apexMapUseSd4();
@@ -844,10 +845,17 @@ static void apexDlTick() {
 #endif
 }
 
+static int apexInstalledIndex(const char* id);
 static void apexQueueRegion(const apex::Region& r) {
   for (int i = 0; i < s_c4.nq; ++i) if (!strcmp(s_c4.q[i].id, r.id)) return;
   if (s_c4.nq >= kAxQMax) { if (g_lv.task) g_lv.task->showAlert("The download list is full (8)", 1800); return; }
   s_c4.q[s_c4.nq++] = r;
+  // 0.4.5: the overview (world + USA, a few MB) comes with any region, so the map can always zoom out.
+  if (strcmp(r.id, "overview") && s_c4.nq < kAxQMax && apexInstalledIndex("overview") < 0) {
+    bool q = false;
+    for (int i = 0; i < s_c4.nq; ++i) if (!strcmp(s_c4.q[i].id, "overview")) q = true;
+    for (int i = 0; !q && i < s_ax_cat_n; ++i) if (!strcmp(s_ax_cat[i].id, "overview")) { s_c4.q[s_c4.nq++] = s_ax_cat[i]; q = true; }
+  }
   s_c4.dl_paused = false;
   apexCfg4Save();
   s_dl.next_try_ms = millis();
@@ -1001,10 +1009,11 @@ static bool apexAnyMapsInstalled() {
 #if CAP_MAP_PMTILES
   if (s_tiles_from_sd && mapSdStorageMounted()) {
     if (!s_pmtiles_scanned) pmTilesScan();
-    if (s_pmtiles_count) return true;
+    for (int i = 0; i < s_pmtiles_count; ++i) if (strcmp(s_pmtiles[i].name, "overview")) return true;   // 0.4.5: not the overview alone
   }
 #endif
-  return s_ax_inst_n > 0;
+  for (int i = 0; i < s_ax_inst_n; ++i) if (strcmp(s_ax_inst[i].id, "overview")) return true;
+  return false;
 }
 static void apexDownloadMapsCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
@@ -1043,7 +1052,7 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
     snprintf(b, sizeof b, "Downloading %s: %u%%", s_c4.nq ? s_c4.q[0].name : "map", (unsigned)(s_dl.have * 100 / s_dl.total));
     t = b;
   } else if (n_placeholder > 0 && installed) {
-    t = "Not downloaded here\nSettings > APEX > Offline maps";
+    t = "Not downloaded here:\nGo to, or Offline maps";
   } else if (hi && (s_map_zoom > hi || n_overzoom > 0)) {
     t = "Max detail for this area";
   }
@@ -1051,9 +1060,10 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
     lv_label_set_text(s_ax_map_hint, t);
     lv_obj_set_width(s_ax_map_hint, LV_SIZE_CONTENT);
     lv_obj_update_layout(s_ax_map_hint);
-    const lv_coord_t maxw = k_map_canvas_w - 64;   // clear of the right-hand buttons
+    // 0.4.5: right of the Go to / Mark me here pills, left of the right-hand buttons
+    const lv_coord_t maxw = k_map_canvas_w - 40 - 112;
     if (lv_obj_get_width(s_ax_map_hint) > maxw) lv_obj_set_width(s_ax_map_hint, maxw);
-    lv_obj_align(s_ax_map_hint, LV_ALIGN_TOP_MID, -20, 34);
+    lv_obj_align(s_ax_map_hint, LV_ALIGN_TOP_RIGHT, -40, STATUSBAR_H + 4);
     lv_obj_clear_flag(s_ax_map_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_ax_map_hint);
   } else {
@@ -1084,6 +1094,7 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
   } else if (s_ax_map_btn) {
     lv_obj_add_flag(s_ax_map_btn, LV_OBJ_FLAG_HIDDEN);
   }
+  apexMapControls(btn_parent);   // 0.4.5: GPS chip, Mark me here, Go to
 }
 
 // The map's bottom line: say what the gaps are, never "Wi-Fi off".
@@ -2210,6 +2221,7 @@ static void apexSim4Tick() {
   opened = true;
   apexSim4Seed();
   if (apexSim41Open(pg)) return;
+  if (apexV045SimOpen(pg)) return;
   if (!strcmp(pg, "storage4")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_STORAGE); }
   else if (!strcmp(pg, "maps4") || !strcmp(pg, "map-dl-err")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); }
   else if (!strcmp(pg, "sdlog")) {
@@ -2260,6 +2272,7 @@ static void apexV04Tick() {
     if (s_ax4_dl_rebuild) { s_ax4_dl_rebuild = false; apexMapsPageRebuild(); }
   } else { s_ax4_dl_lbl = nullptr; s_ax4_dl_rebuild = false; }
   apexStorageTestTick();
+  apexV045Tick();
   if (apexSdLogTakeDirty()) apexSdLogSave();   // NVS, never the card
   if (s_ax4_sd_lbl && lv_obj_is_valid(s_ax4_sd_lbl)) {
     char b[600]; apexSd4Text(b, sizeof b); lv_label_set_text(s_ax4_sd_lbl, b);

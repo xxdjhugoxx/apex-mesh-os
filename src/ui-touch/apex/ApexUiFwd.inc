@@ -6,7 +6,7 @@
 #include "../../helpers/ApexTimeSource.h"
 
 #ifndef APEX_VERSION
-#define APEX_VERSION "0.4.4"
+#define APEX_VERSION "0.4.5"
 #endif
 #ifndef APEX_WADA_BASE
 #define APEX_WADA_BASE "beta_112"
@@ -98,3 +98,16 @@ static bool apexSim41Open(const char* pg);
 #endif
 // A map download finished: the lock screen's notification list.
 static void apexNoteMapDone(const char* text);
+
+// 0.4.5: the map with no GPS (apex/ApexV045.inc)
+static int apexMapChooseView();               // sets the map centre/zoom; never 0,0
+static void apexMarkSet(double lat, double lon, bool from_profile);
+static void apexMapControls(lv_obj_t* parent);
+static void apexPinsDraw(lv_obj_t* parent, double cwx, double cwy);
+static void apexLongPressMenu();
+static void apexLastRegionSet(const char* id);
+static void apexV045Tick();
+static bool s_ax_pick_mark = false;           // the pick bar was opened by "Mark me here"
+#if defined(WADA_WEB)
+static bool apexV045SimOpen(const char* pg);
+#endif

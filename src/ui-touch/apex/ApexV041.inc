@@ -1417,16 +1417,13 @@ static void apexMapLongPressCb(lv_event_t* e) {
   if (code != LV_EVENT_LONG_PRESSED || !s_map_canvas || !s_ax_map_cw_ok) return;
   lv_indev_get_point(in, &s_ax_lp_at);
   if (LV_ABS(s_ax_lp_at.x - s_ax_lp_down.x) > 8 || LV_ABS(s_ax_lp_at.y - s_ax_lp_down.y) > 8) return;   // a pan, not a hold
-  if (g_lv.task && g_lv.task->getGpsFix()) return;   // a live fix: nothing to set
   lv_area_t a; lv_obj_get_coords(s_map_canvas, &a);
   const double wx = s_ax_map_cwx + (s_ax_lp_at.x - a.x1 - k_map_canvas_w / 2);
   const double wy = s_ax_map_cwy + (s_ax_lp_at.y - a.y1 - k_map_canvas_h / 2);
   const double n = 256.0 * (double)(1u << s_map_zoom);
   s_ax_lp_lon = wx / n * 360.0 - 180.0;
   s_ax_lp_lat = atan(sinh(M_PI * (1.0 - 2.0 * wy / n))) * 180.0 / M_PI;
-  char m[120];
-  snprintf(m, sizeof m, "Set my location here?\n%.5f, %.5f\n\nShown gray, never sent as a GPS fix.", s_ax_lp_lat, s_ax_lp_lon);
-  showConfirm(m, "Set here", apexSetHereDo);
+  apexLongPressMenu();   // 0.4.5: I'm here / Drop a pin here
 }
 static void apexMapHookLongPress() {
   static lv_obj_t* hooked = nullptr;

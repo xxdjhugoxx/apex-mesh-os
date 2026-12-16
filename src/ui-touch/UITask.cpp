@@ -16680,6 +16680,9 @@ static void saveProfilePosCb(lv_event_t* e) {
   if (g_lv.task->setPosition(static_cast<double>(lat), static_cast<double>(lon))) {
     g_lv.task->showAlert(TR("Position saved"), 1000);
     refreshStatusLabels();
+#if APEX_EXTRAS
+    apexMarkSet(lat, lon, true);   // one position: the map's hand-set mark follows Profile
+#endif
   }
 }
 
@@ -42667,6 +42670,10 @@ static void renderMapTiles() {
   mapZoomFitApply();
 #endif
 
+#if APEX_EXTRAS
+  // APEX 0.4.5: the map always draws. No position: the installed region, else the USA.
+  if (s_map_center_lat == 0.0 && s_map_center_lon == 0.0) apexMapChooseView();
+#endif
   // Fall back to placeholder when no usable GPS center.
   if (s_map_center_lat == 0.0 && s_map_center_lon == 0.0) {
     freeMapTiles();
@@ -46160,8 +46167,16 @@ static void mapZoomControlsApply() {
 static void mapRecenterCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   if (!g_lv.task) return;
+#if APEX_EXTRAS
+  if (!g_lv.task->getGpsFix()) {   // no fix: the mark, the last fix, the region (never 0,0)
+    s_map_center_lat = s_map_center_lon = 0.0;
+    apexMapChooseView();
+  } else
+#endif
+  {
   s_map_center_lat = g_lv.task->getNodeLat();
   s_map_center_lon = g_lv.task->getNodeLon();
+  }
   renderMapTiles();
   renderMapMarkers();
   refreshMapInfoLabel();
@@ -46247,11 +46262,17 @@ static void onMapTabActivated() {
   // them. A route replay sets its own fitted view (s_route_active).
   const bool have_center = !(s_map_center_lat == 0.0 && s_map_center_lon == 0.0);
   if (!s_route_active && (!s_map_view_inited || !have_center)) {
+#if APEX_EXTRAS
+    // APEX 0.4.5: fix > hand-set mark > last fix > the installed region > the USA; never 0,0.
+    const int src = apexMapChooseView();
+    if (src >= 3) { s_map_view_inited = true; goto apex_view_chosen; }   // 3 = apexmap::kRegion, 4 = kUsa: zoom set
+#else
     if (g_lv.task) {
       const double la = g_lv.task->getNodeLat();
       const double lo = g_lv.task->getNodeLon();
       if (!(la == 0.0 && lo == 0.0)) { s_map_center_lat = la; s_map_center_lon = lo; }
     }
+#endif
     // One-time auto-snap to the highest zoom level the pack actually contains
     // around this center. After this, the user's zoom-in/out taps are honoured
     // verbatim — they can pop above the pack and see "no tile pack" (a clear
@@ -46276,6 +46297,9 @@ static void onMapTabActivated() {
     if (best != 0 && !have_saved_zoom) s_map_zoom = best;
     if (centred) s_map_view_inited = true;
   }
+#if APEX_EXTRAS
+apex_view_chosen:
+#endif
   // (The "Loading map…" hint + frame flush moved to the top of this function —
   // it has to precede the zoom probe above, not just the tile reads below.)
   renderMapTiles();
@@ -46627,6 +46651,9 @@ static void makeMapTab(lv_obj_t* tab) {
 static void mapPickExit() {
   if (!s_map_pick_active) return;
   s_map_pick_active = false;
+#if APEX_EXTRAS
+  s_ax_pick_mark = false;
+#endif
   lv_obj_del_async(s_map_pick_cross);
   s_map_pick_cross = nullptr;
 #if CAP_KEYPAD_NAV
@@ -46652,6 +46679,17 @@ static void mapPickUseCb(lv_event_t* e) {
   const double lat = s_map_center_lat;
   double lon = fmod(s_map_center_lon + 180.0, 360.0);   // a pan past the antimeridian leaves it unwrapped
   lon = (lon < 0.0 ? lon + 360.0 : lon) - 180.0;
+#if APEX_EXTRAS
+  if (s_ax_pick_mark) {   // Map > Mark me here: the hand-set mark (Profile shows the same)
+    mapPickExit();
+    apexMarkSet(lat, lon, false);
+    g_lv.task->showAlert("Marked by hand (gray, never sent as GPS)", 2000);
+    renderMapTiles();
+    renderMapMarkers();
+    refreshMapInfoLabel();
+    return;
+  }
+#endif
   mapPickExit();
   if (mapPickGpsOwnsPosition()) {   // a fix arrived while picking
     g_lv.task->showAlert(TR("GPS sets the position while it has a fix"), 1800);
@@ -46661,6 +46699,9 @@ static void mapPickUseCb(lv_event_t* e) {
   if (g_lv.task->setPosition(lat, lon)) {
     g_lv.task->showAlert(TR("Position saved"), 1000);
     refreshStatusLabels();
+#if APEX_EXTRAS
+    apexMarkSet(lat, lon, true);   // one position: the map's hand-set mark follows Profile
+#endif
   }
   renderMapMarkers();   // your own marker moves to where the crosshair was
   refreshMapInfoLabel();
@@ -46691,7 +46732,14 @@ static void mapPickStart() {
   }
   const double prev_lat = s_map_center_lat, prev_lon = s_map_center_lon;
   const double la = g_lv.task->getNodeLat(), lo = g_lv.task->getNodeLon();
+#if APEX_EXTRAS
+  if (s_ax_pick_mark) {}   // Mark me here: from the view on screen
+  else
+#endif
   if (la != 0.0 || lo != 0.0) { s_map_center_lat = la; s_map_center_lon = lo; }
+#if APEX_EXTRAS
+  if (s_map_center_lat == 0.0 && s_map_center_lon == 0.0) apexMapChooseView();
+#endif
   // A node without GPS usually has no map view yet either, and that is the node
   // this is for: start from the first contact with a position, close enough to pan from.
   for (uint32_t i = 0; s_map_center_lat == 0.0 && s_map_center_lon == 0.0 &&
@@ -46710,7 +46758,11 @@ static void mapPickStart() {
     s_map_center_lon = prev_lon;
     return;
   }
+#if APEX_EXTRAS
+  { const bool keep_mark = s_ax_pick_mark; mapPickExit(); s_ax_pick_mark = keep_mark; }   // never stack a second overlay
+#else
   mapPickExit();   // never stack a second overlay
+#endif
 
   // Crosshair centred on canvas pixel (w/2, h/2), the point every tile and marker
   // projection maps the map centre to. On the canvas but outside the pan layer, so
@@ -46779,7 +46831,11 @@ static void mapPickStart() {
     lv_obj_center(l);
   };
   mk_btn(TR("Cancel"),        mapPickCancelCb, false);
+#if APEX_EXTRAS
+  mk_btn(s_ax_pick_mark ? "Set" : TR("Save position"), mapPickUseCb, true);
+#else
   mk_btn(TR("Save position"), mapPickUseCb,    true);
+#endif
   lv_obj_move_foreground(s_map_pick_bar);
 
   s_map_pick_active = true;
@@ -66988,6 +67044,7 @@ static void drawerStepCb(lv_event_t* e) {
 #include "apex/ApexV03.inc"  // APEX Mesh OS 0.3: storage, offline maps, team tracking, licenses (MIT)
 #include "apex/ApexV04.inc"  // APEX Mesh OS 0.4: offline-first maps by region, storage, time, wizard (MIT)
 #include "apex/ApexV041.inc" // APEX Mesh OS 0.4.1: time zone banner, GPS states, lock screen (MIT)
+#include "apex/ApexV045.inc" // APEX Mesh OS 0.4.5: the offline map with no GPS, the overview map (MIT)
 static void openAppDrawer() {
   if (apexHomeEnabled() && !s_apex_wada_drawer) apexRenderHome();   // APEX tiles take the drawer's place
   else renderAppDrawer(true);
