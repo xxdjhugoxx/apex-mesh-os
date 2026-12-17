@@ -11,6 +11,9 @@ Status words:
 
 ## Found in the 0.4.8 field test (17 Dec 2026), fixed in 0.4.8.1
 
+> **Release gate:** 0.4.8.1 was published as TEST after a short robot run (10 min monkey, 2 min walk per
+> condition). Before it becomes the installer default, the full 30-minute robot run (32 runs) must pass, plus Hugo's 5-step device test.
+
 ### B24. Starting a map download over Wi-Fi restarts the T-Deck — fixed
 - **Evidence:** Hugo's core dump (`apex-crash.elf`), decoded against v0.4.8 rebuilt from the tag with the release
   settings (same size, same code bytes) with `scripts/apex/coredump-bt.py` (own unwinder + addr2line).
