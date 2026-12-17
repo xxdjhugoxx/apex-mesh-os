@@ -277,7 +277,7 @@ static void apexDownloadHereDo() {
     return;
   }
 #endif
-  g_lv.task->showAlert("No Wi-Fi now. Connect Wi-Fi to download it here, or write it to the card from a computer with the web installer (card reader or USB).", 5000);
+  g_lv.task->showAlert("No Wi-Fi now. Connect Wi-Fi to download it here, or copy it onto the card in a computer (see the web installer, step 5).", 5000);
 }
 static void apexMapsPageDo() { openSettingsCategory(CAT_APEX_MAPS); }
 // Called by the long-press menu: adds "Download <State> (size)" for an area not installed.

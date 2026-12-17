@@ -815,6 +815,7 @@ static void wioTrackerL2GpsProbe() {
 
 
 #include "ui-touch/ApexHangWatch.h"   // APEX 0.4.8: the hang watchdog (no-ops outside APEX builds)
+#include "ui-touch/ApexBootGuard.h"   // APEX 0.4.8.1: boot-loop guard (no-ops outside APEX builds)
 #if defined(APEX_USB_DRIVE)
 bool apexUsbHwBootRestorePhy();   // ui-touch/ApexUsbHw.cpp
 bool g_apex_usb_phy_restored = false;   // 0.4.8: drive mode was on at the last restart (SD error log)
@@ -832,6 +833,9 @@ void setup() {
   delay(200);
 #endif
   Serial.println("[BOOT] setup start");
+#if defined(APEX_EXTRAS) && APEX_EXTRAS
+  apexBootGuardInit();   // APEX 0.4.8.1: crash restarts in a row (safe mode after 2) + the last crash on serial
+#endif
   Serial.printf("[BOOT] %s on meshcomod %s\n", FIRMWARE_VERSION, FIRMWARE_CORE_VERSION);
   // The SDK ships CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096: every allocation
   // under 4 KB is forced into internal DRAM even when PSRAM is free. On the V4
@@ -1658,7 +1662,7 @@ void setup() {
   /* Wi-Fi and NimBLE coexist, but their first allocations are order-sensitive
    * on the Pager. Claim Wi-Fi's DMA/coexistence resources before starting BLE;
    * T-Deck does not reproduce this sequencing constraint. */
-  bool want_wifi = wifiConfigWantsWifi();
+  bool want_wifi = wifiConfigWantsWifi() && !apexBootSafeMode();   // APEX 0.4.8.1: safe mode, no Wi-Fi
 #if defined(TLORA_PAGER)
   bool pager_wifi_ready_for_ble = false;
   const bool pager_want_ble = wifiConfigGetBleEnabled();
@@ -1934,6 +1938,7 @@ static void wifiRoamAdopt(int8_t& slot) {
 
 void loop() {
   apexHangBeat();   // APEX 0.4.8
+  apexBootGuardTick();   // APEX 0.4.8.1: up 90 s: the crash count starts again
 #ifdef R8_DIAG_BATT
   // TEMP diagnostic (build with -DR8_DIAG_BATT, remove after): raw battery mV
   // every 5 s to Serial AND as an on-screen toast every 8 s — the R8's
@@ -1983,7 +1988,7 @@ void loop() {
   /* Run the saved Wi-Fi state machine whenever its radio preference is on.
    * Pager setup separately guarantees that Wi-Fi claims its coexistence
    * resources before a cold BLE start. */
-  bool wifi_radio_en = wifiConfigWantsWifi();
+  bool wifi_radio_en = wifiConfigWantsWifi() && !apexBootSafeMode();   // APEX 0.4.8.1: safe mode, no Wi-Fi
 #if defined(TLORA_PAGER) && defined(BLE_PIN_CODE)
   // BLE fallback pauses automatic association so a missing AP cannot make the
   // advertised GATT service disappear every retry interval. Turning Bluetooth

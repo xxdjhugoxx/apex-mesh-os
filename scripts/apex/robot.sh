@@ -31,7 +31,10 @@ gpsfix:$GPS
 sleepwake:APEX_ROBOT_SLEEP=1
 nosd-nowifi-gps:APEX_SIM_SD=none WADA_NET=0 $GPS
 catalog-live:APEX_SIM_CATALOG=$ROOT/test/fixtures/apex/catalog-2026-12-17.txt APEX_SIM_SD=florida APEX_SIM_LISTING=1
-catalog-3x:APEX_SIM_CATALOG=$OUT/catalog-3x.txt APEX_SIM_SD=florida APEX_SIM_LISTING=1"
+catalog-3x:APEX_SIM_CATALOG=$OUT/catalog-3x.txt APEX_SIM_SD=florida APEX_SIM_LISTING=1
+sd-damaged-pack:APEX_SIM_SD=damaged APEX_SIM_LISTING=1
+sd-half-download:APEX_SIM_SD=halfdl
+safe-mode:APEX_SIM_SAFE=1 APEX_SIM_SD=halfdl"
 # 0.4.8 (B22): the catalog three times its 2026-12-17 size (unique ids), for headroom.
 awk '/^#/ {next} {print "x0" $0; print "x1" $0; print "x2" $0}' "$ROOT/test/fixtures/apex/catalog-2026-12-17.txt" > "$OUT/catalog-3x.txt"
 for d in "$ROOT"/scripts/apex/robot-data/*/; do   # data dirs saved by older releases (upgrade test)

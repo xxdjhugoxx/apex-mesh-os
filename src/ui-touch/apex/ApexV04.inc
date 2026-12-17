@@ -27,8 +27,11 @@
 #include "../ApexFetch.h"
 #include "../ApexUsbDrive.h"
 #include <unistd.h>
+#include "../ApexBootGuard.h"   // 0.4.8.1: safe mode, the download power-save rule
 #if APEX_HW
 #include <esp_coexist.h>
+#include <esp_bt.h>     // esp_bt_controller_get_status (0.4.8.1, B24)
+#include <esp_wifi.h>   // esp_wifi_get_ps / esp_wifi_set_ps
 #endif
 #include "../../helpers/ApexTime.h"
 #include "../../helpers/TimeZones.h"
@@ -110,6 +113,7 @@ struct ApexSd4 {
 };
 static ApexSd4 s_sd4;
 static int s_ax_inst_bad = 0;   // 0.4.5: map files cut short (a copy that was interrupted)
+static char s_ax_inst_bad_names[3][40];   // 0.4.8.1: which ones (folder names), for a clear line in Storage
 static apex::Region s_ax_inst[kAxInstMax];   // installed regions (region.txt on the card)
 static uint64_t s_ax_inst_size[kAxInstMax];  // their .pmtiles size on the card
 static volatile int s_ax_inst_n = 0;
@@ -117,12 +121,21 @@ static volatile uint32_t s_ax_inst_gen = 0;  // bumped when the list changed
 
 static uint64_t apexSdFree() { return s_sd4.free ? s_sd4.free : (s_sd4.total > s_sd4.used ? s_sd4.total - s_sd4.used : 0); }
 
+// "south-carolina-state" -> "South Carolina" (the line in Storage names the map, not the folder).
+static void apexPrettyId(const char* id, char* out, size_t cap) {
+  size_t n = 0; bool up = true;
+  const char* end = id + strlen(id);
+  for (const char* suf : {"-state", "-county", "-city"}) { const size_t l = strlen(suf); if ((size_t)(end - id) > l && !strcmp(end - l, suf)) { end -= l; break; } }
+  for (const char* p = id; p < end && n + 1 < cap; ++p) { const char ch = *p == '-' ? ' ' : *p; out[n++] = up && ch >= 'a' && ch <= 'z' ? ch - 32 : ch; up = *p == '-'; }
+  if (cap) out[n < cap ? n : cap - 1] = 0;
+}
 #if APEX_HW && CAP_MAP_PMTILES
 static portMUX_TYPE s_ax_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static void apexScanInstalled(uint64_t* maps_bytes) {
   static apex::Region tmp[kAxInstMax];
   static uint64_t tmp_sz[kAxInstMax];
+  static char bad_names[3][40];
   int n = 0, bad = 0;
   *maps_bytes = 0;
   File d = SD.open("/MAPS");
@@ -163,7 +176,10 @@ static void apexScanInstalled(uint64_t* maps_bytes) {
         }
       }
       const apexusb::Folder k = apexusb::classify(pm_size, header_ok, region_bytes);
-      if (k == apexusb::kIncomplete) { ++bad; continue; }
+      if (k == apexusb::kIncomplete) {   // 0.4.8.1: skipped, and named in Storage
+        if (bad < 3) snprintf(bad_names[bad], sizeof bad_names[bad], "%s", base);
+        ++bad; continue;
+      }
       if (k != apexusb::kInstalled) continue;
       if (!have_line) {
         char line[256];
@@ -185,6 +201,7 @@ static void apexScanInstalled(uint64_t* maps_bytes) {
   memcpy(s_ax_inst_size, tmp_sz, sizeof(uint64_t) * n);
   s_ax_inst_n = n;
   s_ax_inst_bad = bad;
+  memcpy(s_ax_inst_bad_names, bad_names, sizeof bad_names);
   ++s_ax_inst_gen;
   portEXIT_CRITICAL(&s_ax_mux);
 }
@@ -660,12 +677,24 @@ static int apexDlParallel(const char* url, uint64_t total, uint64_t end, ApexSdW
   return result;
 }
 
-// Wi-Fi at full speed while a download runs (power save holds packets until each beacon,
-// and Bluetooth would share the radio evenly); restored afterwards for the battery.
+// Wi-Fi gets the radio first while a download runs (Bluetooth would share it evenly); restored afterwards.
+// 0.4.8.1 (B24): NEVER WIFI_PS_NONE (WiFi.setSleep(false)) while the Bluetooth controller runs: the Wi-Fi
+// library aborts in pm_set_sleep_type (decoded from Hugo's 0.4.8 crash report; main.cpp notes the same rule).
+// Power save is left as it is unless Bluetooth is off (apexboot::downloadPowerSave).
 struct ApexWifiFast {
-  bool was_sleep;
-  ApexWifiFast() : was_sleep(WiFi.getSleep()) { WiFi.setSleep(false); esp_coex_preference_set(ESP_COEX_PREFER_WIFI); }
-  ~ApexWifiFast() { esp_coex_preference_set(ESP_COEX_PREFER_BALANCE); WiFi.setSleep(was_sleep); }
+  wifi_ps_type_t was = WIFI_PS_MIN_MODEM;
+  bool changed = false;
+  ApexWifiFast() {
+    const bool bt_on = esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED;
+    const wifi_ps_type_t want = (wifi_ps_type_t)apexboot::downloadPowerSave(bt_on);
+    if (esp_wifi_get_ps(&was) == ESP_OK && was != want && want == WIFI_PS_NONE) changed = esp_wifi_set_ps(want) == ESP_OK;
+    esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+  }
+  ~ApexWifiFast() {
+    esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
+    // Back to what it was, unless Bluetooth came on meanwhile and "was" is none (never set none with BT on).
+    if (changed && !(was == WIFI_PS_NONE && esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED)) esp_wifi_set_ps(was);
+  }
 };
 
 static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
@@ -1154,6 +1183,9 @@ static bool apexSdEnsureMounted() {
 // low battery, keeps the screen on if asked, turns Wi-Fi back off if it turned it on.
 static void apexDlTick() {
 #if APEX_HW && CAP_MAP_PMTILES
+  // 0.4.8.1: no download at all in safe mode, with the card skipped, or while Wi-Fi downloads are hidden.
+  // (A queued download used to resume on every boot: B25.)
+  if (apexBootSafeMode() || s_ax_skip_sd || !APEX_WIFI_MAP_DL) return;
   const uint32_t now = millis();
   ApexCfg& c = s_cfg_apex;
   auto release_wifi = [&]() { if (s_dl.we_turned_wifi_on) { wifiRadioSwitch(false); s_dl.we_turned_wifi_on = false; } };
@@ -1490,6 +1522,7 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
     lv_obj_add_flag(s_ax_map_hint, LV_OBJ_FLAG_HIDDEN);
   }
   // Nothing installed at all: one clear way forward.
+  // 0.4.8.1: with Wi-Fi downloads hidden the button opens the Offline maps page, which says how to copy them.
   if (!installed && !s_c4.fetch_browse) {
     if (!s_ax_map_btn) {
       s_ax_map_btn = lv_btn_create(btn_parent);
@@ -1497,7 +1530,7 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
       lv_obj_set_style_bg_color(s_ax_map_btn, lv_color_hex(0x0E7490), LV_PART_MAIN);
       lv_obj_add_event_cb(s_ax_map_btn, apexDownloadMapsCb, LV_EVENT_CLICKED, nullptr);
       lv_obj_t* l = lv_label_create(s_ax_map_btn);
-      lv_label_set_text(l, LV_SYMBOL_DOWNLOAD "  Download maps");
+      lv_label_set_text(l, APEX_WIFI_MAP_DL ? LV_SYMBOL_DOWNLOAD "  Download maps" : LV_SYMBOL_SD_CARD "  How to add maps");
       lv_obj_set_style_text_font(l, &g_font_14, LV_PART_MAIN);
       lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
       lv_obj_center(l);
@@ -1792,10 +1825,24 @@ static void apexBuildStorageSettings() {
   setActionRow(c, UI_ICON_REFRESH_CW, "Check the card again", nullptr, apexStorage4RefreshCb);
   {
     lv_obj_t* cu = setCard("Copy maps from a computer");
+#if APEX_SHOW_USB_DRIVE
     setNote(cu, s_usb_serial_gone ? "The T-Deck was a USB drive since the last restart: its USB serial port comes back after a restart."
                                   : "USB drive mode: the computer sees the SD card as a drive named APEX. Copy maps into its MAPS folder, eject it, tap Done.");
     if (s_ax_inst_bad) setNote(cu, "A map file in MAPS is incomplete (a copy was interrupted): copy it again.", SET_TONE_WARN);
     setActionRow(cu, UI_ICON_USB, "USB drive mode", nullptr, apexUsbStartCb);
+#else
+    // 0.4.8.1: USB drive mode hidden until B23 is fixed on hardware (the code stays; APEX_SHOW_USB_DRIVE=1 brings it back).
+    setNote(cu, "Switch the T-Deck off, take the card out and put it in your computer. Copy the MAPS folder from the "
+                "installer page onto it, eject it, put it back.");
+    if (s_ax_inst_bad) setNote(cu, "A map file in MAPS is incomplete (a copy was interrupted): copy it again.", SET_TONE_WARN);
+#endif
+    // 0.4.8.1: name them ("Florida map is damaged: delete and copy it again"); the map never opens them.
+    for (int i = 0; i < s_ax_inst_bad && i < 3; ++i) {
+      char nm[40], m[120];
+      apexPrettyId(s_ax_inst_bad_names[i], nm, sizeof nm);
+      snprintf(m, sizeof m, "%s map is damaged or incomplete: delete /MAPS/%s and copy it again.", nm, s_ax_inst_bad_names[i]);
+      setNote(cu, m, SET_TONE_WARN);
+    }
   }
   lv_obj_t* ct = setCard("Card tools");
   s_ax4_test_lbl = setNote(ct, s_ax_test_msg[0] ? s_ax_test_msg : "Test card write: 1 MB written, read back and deleted, using the map download's own path.\nFormat card: FAT32, erases the card.");
@@ -2200,6 +2247,15 @@ static void apexBuildMapsSettings() {
     }
   }
   // Add
+#if !APEX_WIFI_MAP_DL
+  {
+    lv_obj_t* c = setCard("Add maps");
+    setNote(c, "Maps go on from your computer: open the APEX installer page, Step 5. Pick your states and click "
+               "\"Put maps on my SD card\" with this T-Deck's card in the computer's card reader. Then put the card back.");
+    if (s_ax_inst_bad) setNote(c, "A map on this card is damaged or incomplete (see Storage): copy it again.", SET_TONE_WARN);
+  }
+  if (false)
+#endif
   {
     lv_obj_t* c = setCard("Add a region");
     char fre[16]; apexFmtBytes(fre, sizeof fre, apexSdFree());
@@ -2211,9 +2267,16 @@ static void apexBuildMapsSettings() {
     setActionRow(c, UI_ICON_GLOBE, "Country", "z3-10", apexPickLevelCb, (void*)(intptr_t)4);
     setNote(c, "City: house level. County: street level. State: towns and main roads (add a county or city for street detail). "
                "Country: overview. Regions can overlap; the map uses the most detailed one.");
+#if APEX_SHOW_USB_DRIVE
     setActionRow(c, UI_ICON_USB, "Copy from a computer (USB)", nullptr, apexUsbStartCb);
+#else
+    setNote(c, "From a computer: take the card out and copy the MAPS folder from the installer page onto it.");
+#endif
   }
   // Browsing
+#if !APEX_WIFI_MAP_DL
+  if (false)   // 0.4.8.1: no network map use while Wi-Fi downloads are hidden
+#endif
   {
     lv_obj_t* c = setCard("While browsing");
     setSwitchRow(c, "Fetch missing tiles while browsing",
@@ -2221,6 +2284,9 @@ static void apexBuildMapsSettings() {
                  "missing come from the map server and are saved on the card.", s_c4.fetch_browse, apexFetchBrowseCb);
   }
   // Server + Wi-Fi
+#if !APEX_WIFI_MAP_DL
+  if (false)
+#endif
   {
     lv_obj_t* c = setCard("APEX map server");
     s_ax4_srv_ta = setField(c, "Server address (host:port)", nullptr, 63);
@@ -2231,6 +2297,9 @@ static void apexBuildMapsSettings() {
     snprintf(st, sizeof st, s_ax_cat_n ? "%d regions on the server" : "Not checked yet", (int)s_ax_cat_n);
     setNote(c, st);
   }
+#if !APEX_WIFI_MAP_DL
+  if (false)
+#endif
   {
     lv_obj_t* c = setCard("Home Wi-Fi for downloads");
     s_ax4_ssid_ta = setField(c, "Network name (SSID)", nullptr, 32);
@@ -2552,6 +2621,23 @@ static void apexWzBackCb(lv_event_t* e) {
 }
 
 static void apexWzMapsStep(lv_coord_t sw, lv_coord_t btn_y) {
+#if !APEX_WIFI_MAP_DL
+  // 0.4.8.1: maps go on from a computer only (no Wi-Fi download on the T-Deck for now).
+  {
+    int y = setupHeader("Offline maps", "Maps go on from your computer: see the installer, Step 5.", "Step 4 of 5");
+    lv_obj_t* t = lv_label_create(s_setup_root);
+    lv_obj_set_width(t, sw - 24);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(t, &g_font_12, LV_PART_MAIN);
+    lv_obj_set_style_text_color(t, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
+    lv_obj_set_pos(t, 12, y + 4);
+    lv_label_set_text(t, "On a computer, open the APEX installer page, Step 5: pick your states and click "
+                         "\"Put maps on my SD card\". Then switch the T-Deck off, put the card back and open Map.");
+    setupBtn("Back", apexWzBackCb, false, 12, btn_y, 72);
+    setupBtn("Next", apexWzLaterCb, true, 12 + 72 + 8, btn_y, sw - 12 - (12 + 72 + 8));   // covers Later's old spot too
+    return;
+  }
+#endif
   if (s_ax_wz_sub == 0) {
     if (apexSdEnsureMounted() && !s_sd4.valid) apexSd4Request();   // 0.4.8: the card, mounted before we say "No SD card"
     int y = setupHeader("Offline maps", "Maps work offline. Get one on Wi-Fi or copy it from a computer.", "Step 4 of 5");
@@ -2582,7 +2668,7 @@ static void apexWzMapsStep(lv_coord_t sw, lv_coord_t btn_y) {
 #else
     lv_label_set_text(s_ax_wz_status, "Connected.");
 #endif
-#if defined(APEX_USB_DRIVE) || defined(WADA_WEB)
+#if APEX_SHOW_USB_DRIVE && (defined(APEX_USB_DRIVE) || defined(WADA_WEB))
     lv_obj_set_height(setupBtn(LV_SYMBOL_USB " From computer", apexUsbStartCb, false, sw - 12 - 150, y + 80, 150), 26);   // 0.4.7: USB drive mode
 #endif
     setupBtn("Back", apexWzBackCb, false, 12, btn_y, 72);
@@ -2712,6 +2798,14 @@ static void apexSim4Seed() {
   if (const char* sdc = getenv("APEX_SIM_SD")) {   // 0.4.8 robot conditions: none | empty | florida
     if (!strcmp(sdc, "none")) { sd = ApexSd4{}; sd.valid = true; sd.present = false; s_ax_inst_n = 0; }
     else if (!strcmp(sdc, "empty")) { s_ax_inst_n = 0; sd.maps_bytes = 0; sd.hist_files = 0; sd.hist_bytes = 0; }
+    // 0.4.8.1 robot conditions: a damaged pack the scan skipped (named in Storage), and a half-written
+    // download still queued from an older version (never resumed: Wi-Fi downloads are off).
+    else if (!strcmp(sdc, "damaged")) { s_ax_inst_bad = 1; snprintf(s_ax_inst_bad_names[0], sizeof s_ax_inst_bad_names[0], "florida-state"); }
+    else if (!strcmp(sdc, "halfdl")) {
+      s_c4.nq = 1; s_c4.q[0] = s_ax_cat[0]; s_c4.dl_paused = false;
+      s_dl.state = AXD_IDLE; s_dl.total = s_c4.q[0].bytes; s_dl.have = s_c4.q[0].bytes * 74 / 100;
+      s_ax_inst_bad = 1; snprintf(s_ax_inst_bad_names[0], sizeof s_ax_inst_bad_names[0], "%s", s_c4.q[0].id);
+    }
   }
   if (getenv("APEX_SIM_LISTING")) {   // listing pictures: today's packs (Florida z14 + Miami-Dade) on a 32 GB card
     static const char* fl = "florida-state|state|Florida (state)|-87.635,24.399,-79.974,31.001|5|14|57867|545658738|2026-12-16";
@@ -2836,6 +2930,104 @@ static void apexSim4Tick() {
 // ======================================================================
 // Tick + init
 // ======================================================================
+// ---------------------------------------------------------------------------------------------
+// 0.4.8.1: SAFE MODE. After 2 crash restarts in a row (ApexBootGuard) the T-Deck starts with no map scan, no
+// download and no Wi-Fi, and says so here, with the ways out.
+static lv_obj_t* s_safe_scr = nullptr;
+static lv_obj_t* s_safe_note = nullptr;
+static void apexSafeModeClose() { if (s_safe_scr && lv_obj_is_valid(s_safe_scr)) lv_obj_del(s_safe_scr); s_safe_scr = nullptr; s_safe_note = nullptr; }
+static void apexSafeNote(const char* t) { if (s_safe_note && lv_obj_is_valid(s_safe_note)) lv_label_set_text(s_safe_note, t); }
+static void apexSafeSkipCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  s_ax_skip_sd = true;
+  apexSafeModeClose();
+  if (g_lv.task) g_lv.task->showAlert("Maps on the SD card are skipped until the next restart", 2500);
+}
+static void apexSafeClearCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  const int n = s_c4.nq;
+  s_c4.nq = 0;
+  s_c4.dl_paused = true;
+  apexCfg4Save();
+#if APEX_HW
+  touchPrefsFlush(2000);   // written now: the next boot must not find the queue again
+#endif
+  char m[96]; snprintf(m, sizeof m, n ? "Cleared %d pending download%s. Half-downloaded files stay as .part (never opened)." : "No pending downloads.", n, n == 1 ? "" : "s");
+  apexSafeNote(m);
+}
+static void apexSafeRestartCb(lv_event_t* e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  apexBootSafeModeLeave();
+#if APEX_HW
+  touchPrefsFlush(2000);
+  ESP.restart();
+#else
+  apexSafeModeClose();
+#endif
+}
+static void apexSafeContinueCb(lv_event_t* e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) apexSafeModeClose(); }
+static void apexSafeBtn(lv_obj_t* parent, const char* text, lv_event_cb_t cb, bool main) {
+  lv_obj_t* b = lv_btn_create(parent);
+  lv_obj_set_width(b, LV_PCT(100));
+  lv_obj_set_height(b, 30);
+  lv_obj_set_style_bg_color(b, lv_color_hex(main ? 0x22d3ee : 0x16303f), LV_PART_MAIN);
+  lv_obj_set_style_radius(b, 6, LV_PART_MAIN);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* l = lv_label_create(b);
+  lv_label_set_text(l, text);
+  lv_obj_set_style_text_font(l, &g_font_12, LV_PART_MAIN);
+  lv_obj_set_style_text_color(l, lv_color_hex(main ? 0x03111a : 0xdbe7ee), LV_PART_MAIN);
+  lv_obj_center(l);
+}
+static void apexSafeModeShow() {
+  if (s_safe_scr) return;
+  s_safe_scr = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(s_safe_scr, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_style_bg_color(s_safe_scr, lv_color_hex(0x050b12), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(s_safe_scr, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_set_style_border_width(s_safe_scr, 0, LV_PART_MAIN);
+  lv_obj_set_style_radius(s_safe_scr, 0, LV_PART_MAIN);
+  lv_obj_set_style_pad_all(s_safe_scr, 8, LV_PART_MAIN);
+  lv_obj_set_style_pad_row(s_safe_scr, 5, LV_PART_MAIN);
+  lv_obj_set_flex_flow(s_safe_scr, LV_FLEX_FLOW_COLUMN);
+  lv_obj_add_flag(s_safe_scr, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t* h = lv_label_create(s_safe_scr);
+  lv_label_set_text(h, "Safe mode");
+  lv_obj_set_style_text_font(h, &g_font_14, LV_PART_MAIN);
+  lv_obj_set_style_text_color(h, lv_color_hex(0xfbbf24), LV_PART_MAIN);
+  lv_obj_t* t = lv_label_create(s_safe_scr);
+  lv_obj_set_width(t, LV_PCT(100));
+  lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_font(t, &g_font_12, LV_PART_MAIN);
+  lv_obj_set_style_text_color(t, lv_color_hex(0xdbe7ee), LV_PART_MAIN);
+  char b[300];
+  const char* sm = apexBootLastSummary();
+  snprintf(b, sizeof b, "The T-Deck crashed and restarted %u times in a row%s%s%s. To stop the loop it started without "
+                        "maps, map downloads and Wi-Fi. Messages and the radio work.",
+           (unsigned)apexBootCrashCount(), sm[0] ? " (" : "", sm, sm[0] ? ")" : "");
+  lv_label_set_text(t, b);
+  apexSafeBtn(s_safe_scr, "Skip the SD card this time", apexSafeSkipCb, true);
+  apexSafeBtn(s_safe_scr, "Clear pending downloads", apexSafeClearCb, false);
+#if !WADA_WEB
+  if (s_crash_dump_size) apexSafeBtn(s_safe_scr, "Export crash report", crashDumpExportCb, false);
+#else
+  apexSafeBtn(s_safe_scr, "Export crash report", apexSafeContinueCb, false);
+#endif
+  apexSafeBtn(s_safe_scr, "Restart normally", apexSafeRestartCb, false);
+  apexSafeBtn(s_safe_scr, "Continue in safe mode", apexSafeContinueCb, false);
+  s_safe_note = lv_label_create(s_safe_scr);
+  lv_obj_set_width(s_safe_note, LV_PCT(100));
+  lv_label_set_long_mode(s_safe_note, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_font(s_safe_note, &g_font_12, LV_PART_MAIN);
+  lv_obj_set_style_text_color(s_safe_note, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
+  lv_label_set_text(s_safe_note, "Export crash report saves it to the SD card for the developers.");
+#if !WADA_WEB
+  Serial.println("[apex-boot] safe mode screen shown");
+#else
+  printf("[apex-boot] safe mode screen shown\n");
+#endif
+}
+
 static void apexV04Tick() {
 #if defined(WADA_WEB)
   apexSim4Tick();
@@ -2901,10 +3093,13 @@ static void apexV04Tick() {
     lv_label_set_text(s_ax_wz_status, WiFi.status() == WL_CONNECTED ? "Connected. Tap Next." : "Not connected.");
 #endif
   // Once, a few seconds after boot: the card, and the map source.
+  // 0.4.8.1: in safe mode, the safe-mode screen instead (no card scan, no map source).
   static bool told = false;
   static uint32_t t0 = millis();
+  if (!told && apexBootSafeMode() && millis() - t0 > 1500) { told = true; apexSafeModeShow(); }
   if (!told && millis() - t0 > 6000 && !s_setup_root && !anyPopupOpen()) {
     told = true;
+    if (s_ax_skip_sd) return;
 #if APEX_HW
     if (!apexSdEnsureMounted()) showConfirm(kApexNoCard4, "OK", nullptr);   // 0.4.8: mount, then judge
     else { apexMapUseSd4(); apexSd4Request(); }
@@ -2914,6 +3109,11 @@ static void apexV04Tick() {
 
 static void apexV04Init() {
   apexCfg4Load();
+#if !APEX_WIFI_MAP_DL && !defined(WADA_WEB)
+  // 0.4.8.1 (B25): a download queued by 0.4.7/0.4.8 (kept in internal flash) restarted at every boot. With Wi-Fi
+  // downloads off it can never run: drop it, so nothing is left waiting for the day they come back.
+  if (s_c4.nq) { Serial.printf("[apex-maps] dropped %u queued download(s) left by an older version\n", (unsigned)s_c4.nq); s_c4.nq = 0; apexCfg4Save(); }
+#endif
   apexSdLogLoad();   // 0.4.4: the SD error log survives reboots
 #if defined(APEX_TZ_DEFAULT_ID)
   // This build's zone (e.g. US Eastern), once: replaces the old European default on a device

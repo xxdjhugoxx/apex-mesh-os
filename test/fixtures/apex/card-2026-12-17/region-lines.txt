@@ -1,0 +1,7 @@
+alabama-state|state|Alabama (state)|-88.473,30.145,-84.888,35.008|5|14|45173|306888523|2026-12-16
+florida-state|state|Florida (state)|-87.635,24.399,-79.974,31.001|5|14|57867|545658738|2026-12-16
+georgia-state|state|Georgia (state)|-85.605,30.356,-80.783,34.998|5|14|51044|380754082|2026-12-16
+louisiana-state|state|Louisiana (state)|-94.043,28.855,-88.758,33.019|5|14|44254|223460783|2026-12-16
+mississippi-state|state|Mississippi (state)|-91.654,30.140,-88.098,34.996|5|14|42271|199542984|2026-12-16
+south-carolina-state|state|South Carolina (state)|-83.354,31.996,-78.499,35.215|5|14|28889|233296078|2026-12-16
+overview|overview|World and USA overview|-180.000,-85.000,180.000,85.000|0|7|2118|7425873|2026-12-16

@@ -215,6 +215,7 @@ static bool s_city_on_home = false;
 #if APEX_EXTRAS
 #include "ApexUx.h"             // APEX 0.4.6: host-tested map + UX rules
 #include "ApexGnssRx.h"         // APEX 0.4.7: receiver ID, satellites, chip-safe GPS commands
+#include "ApexBootGuard.h"      // APEX 0.4.8.1: boot-loop guard, safe mode
 #include "apex/ApexUiFwd.inc"   // APEX Mesh OS hooks (MIT); implementation: apex/ApexUi.inc
 #endif
 #if defined(DOC_CAPTURE)
@@ -47881,7 +47882,18 @@ static bool crashDumpExport(char* out_path, size_t out_cap) {
     File tf = dst->open(tpath, "w");
     if (tf) {
       tf.printf(APEX_PRODUCT_NAME " crash report\n");
-#ifdef FIRMWARE_RELEASE_TAG
+#if defined(APEX_VERSION) && !defined(WADA_WEB)
+      // 0.4.8.1: FIRMWARE_RELEASE_TAG is empty on APEX builds (the upstream update check stays off),
+      // so the report named no firmware. The version and the build's ELF hash decode the dump.
+      tf.printf("firmware: APEX Mesh OS %s (%s)\n", APEX_VERSION, FIRMWARE_VERSION);
+      {
+        esp_app_desc_t const* d = esp_ota_get_app_description();
+        char h[17]; esp_ota_get_app_elf_sha256(h, sizeof h);
+        tf.printf("built: %s %s, ELF sha256 %s\n", d ? d->date : "?", d ? d->time : "?", h);
+      }
+      if (apexBootLastSummary()[0]) tf.printf("crash: %s\n", apexBootLastSummary());
+      tf.printf("crash boots in a row: %u%s\n", (unsigned)apexBootCrashCount(), apexBootSafeMode() ? " (safe mode)" : "");
+#elif defined(FIRMWARE_RELEASE_TAG)
       tf.printf("firmware: %s\n", FIRMWARE_RELEASE_TAG);
 #endif
       tf.printf("reset: %s\n", resetReasonString(bootResetReason()));

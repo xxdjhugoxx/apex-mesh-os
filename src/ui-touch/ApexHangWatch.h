@@ -27,3 +27,5 @@ void apexHangPause(uint32_t ms);
 void apexHangStart();
 // After a restart caused by a hang: the phase it was stuck in (and clears it), else nullptr.
 const char* apexHangLastReport();
+// 0.4.8.1: the phase saved before the last restart, without clearing it (for the boot summary), else nullptr.
+const char* apexHangRtcPhase();

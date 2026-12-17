@@ -9,6 +9,47 @@ Status words:
 - **open**: not fixed yet.
 - **confirmed**: checked on the T-Deck by Hugo.
 
+## Found in the 0.4.8 field test (17 Dec 2026), fixed in 0.4.8.1
+
+### B24. Starting a map download over Wi-Fi restarts the T-Deck — fixed
+- **Evidence:** Hugo's core dump (`apex-crash.elf`), decoded against v0.4.8 rebuilt from the tag with the release
+  settings (same size, same code bytes) with `scripts/apex/coredump-bt.py` (own unwinder + addr2line).
+- **Cause:** the crashed task is the Wi-Fi library's own (`wifi`/ppTask): `abort()` in `pm_set_sleep_type`.
+  The map worker (`apexmaps`) had just called `WiFi.setSleep(false)` (`ApexWifiFast`, added in 0.4.7) at the start
+  of the download. "No power save" is illegal while the Bluetooth controller runs, and the Wi-Fi library aborts
+  instead of refusing (main.cpp already said so for the association path). Only 0.4.7 and 0.4.8 do it.
+- **Not the cause:** the 0.4.8 hang watchdog. `apex_hang` was asleep in `vTaskDelay`; `loopTask` was drawing.
+- **Fix:** `ApexWifiFast` never sets `WIFI_PS_NONE` while Bluetooth runs (`apexboot::downloadPowerSave`); it only
+  prefers Wi-Fi in the coexistence arbiter. On-device Wi-Fi downloads are also hidden for now (`APEX_WIFI_MAP_DL=0`).
+- **Tests:** `test_apex_v0481` (the power-save rule); robot condition `sd-half-download`.
+
+### B25. Boot loop with the SD card in; none without it — fixed
+- **Cause:** the queued download (`dl_q` in the `apex` prefs, kept in the T-Deck's internal flash) resumed at every
+  boot once a card was mounted (the download supervisor needs a card), and hit B24 again: restart, resume, restart.
+  With no card the supervisor never starts, so no loop. The card itself was fine: Hugo's second card (overview +
+  6 states, about 1.9 GB, written by the installer) has every pack at its exact catalog size, no `.part`, no APEX
+  prefs file; it looped for the same reason (the queue is in the T-Deck, not on the card).
+- **Fix:**
+  - B24 fixed, and with Wi-Fi downloads off a leftover queue is dropped at boot and never resumed;
+  - **boot-loop guard** (`ApexBootGuard`): crash restarts are counted in RTC memory; after 2 in a row the T-Deck
+    starts in **safe mode** (no map scan, no download, no Wi-Fi) with "Skip the SD card this time", "Clear pending
+    downloads", "Export crash report", "Restart normally"; 90 s up clears the count;
+  - the last crash (reset reason, task, PC, backtrace, hang phase, ELF hash) is printed on USB serial at boot, so the
+    installer's Logs & Console shows it; the crash report's empty "firmware:" line now names the version and build;
+  - Storage names a damaged or incomplete pack ("Florida map is damaged or incomplete: delete /MAPS/florida-state
+    and copy it again"); the scan already skipped them.
+- **Tests:** `test_apex_v0481`: Hugo's exact card (the 7 packs' real headers and root directories from the map
+  server, exact sizes) is read as 7 installed maps and tile lookups survive; empty files, every cut inside the header
+  and root directory, a download cut at 74 %, a garbage header, a 2^40 directory length, wrong region.txt and 25 000
+  fuzzed headers and directories never crash (ASan/UBSan) and are never called installed. Robot conditions
+  `sd-damaged-pack`, `sd-half-download`, `safe-mode`.
+- **Device check:** flash 0.4.8.1 with Erase, card with maps in, restart 3 times: no loop.
+
+### B23. Windows shows "USB Drive (D:)" with no size bar (USB drive mode) — hidden
+- **Status:** USB drive mode is hidden from Storage, Offline maps and the setup wizard (`APEX_SHOW_USB_DRIVE=0`;
+  the code stays). Maps go on through the computer's card reader: the installer's Step 5 writes the card itself.
+  Same symptom as B5; to be fixed on hardware before it comes back.
+
 ## Found in the 0.4.7 field test (17 Dec 2026)
 
 ### B1. Later on "Offline maps" restarts setup at Welcome — fixed

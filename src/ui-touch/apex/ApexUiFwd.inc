@@ -149,7 +149,18 @@ static void apexV046Tick();
 static bool apexV046SimOpen(const char* pg);
 #endif
 
-// 0.4.5: USB drive mode (apex/ApexUsb.inc)
+// 0.4.5: USB drive mode (apex/ApexUsb.inc). 0.4.8.1: hidden from Storage, Offline maps and the setup wizard
+// until B23 is fixed on hardware; the code stays and builds. Build with -D APEX_SHOW_USB_DRIVE=1 to show it again.
+#ifndef APEX_SHOW_USB_DRIVE
+#define APEX_SHOW_USB_DRIVE 0
+#endif
+// 0.4.8.1: map downloads over Wi-Fi on the T-Deck itself are hidden for now (maps go on from a computer: the
+// installer, step 5). The code stays; -D APEX_WIFI_MAP_DL=1 brings the menus and the download queue back.
+#ifndef APEX_WIFI_MAP_DL
+#define APEX_WIFI_MAP_DL 0
+#endif
+// 0.4.8.1: safe mode's "Skip the SD card this time": this boot, the map code leaves the card alone.
+static bool s_ax_skip_sd = false;
 static bool apexUsbOwnsCard();
 static void apexRobotTick();   // 0.4.8: the simulator robot (ApexSimRobot.inc; empty on the device)
 static void apexUsbStartCb(lv_event_t* e);

@@ -47,6 +47,11 @@ void apexHangStart() {
   // Core 0, above idle: it only sleeps and compares two numbers.
   xTaskCreatePinnedToCore(watchTask, "apex_hang", 2560, nullptr, 2, nullptr, 0);
 }
+const char* apexHangRtcPhase() {
+  if (s_rep_magic != kMagic) return nullptr;
+  s_rep_phase[sizeof s_rep_phase - 1] = 0;
+  return s_rep_phase;
+}
 const char* apexHangLastReport() {
   if (!s_last[0]) return nullptr;
   static char out[32];
@@ -60,4 +65,5 @@ void apexHangPhase(const char*) {}
 void apexHangPause(uint32_t) {}
 void apexHangStart() {}
 const char* apexHangLastReport() { return nullptr; }
+const char* apexHangRtcPhase() { return nullptr; }
 #endif
