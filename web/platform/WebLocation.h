@@ -18,6 +18,8 @@
 #include <helpers/SensorManager.h>
 #include <helpers/sensors/LocationProvider.h>
 #include <stdint.h>
+#include <cstdlib>
+#include <cstring>
 
 class WebLocationProvider : public LocationProvider {
 public:
@@ -27,7 +29,8 @@ public:
 #if defined(WADA_ZERO)
   long satellitesCount() override;   // the Cap's GPS receiver (web/zero/zero_gps.cpp)
 #else
-  long satellitesCount() override { return 0; }   // a browser fix has no satellites to count
+  // A browser fix has no satellites to count (simulator pictures: APEX_SIM_GPS=fix shows 9 used).
+  long satellitesCount() override { const char* s = getenv("APEX_SIM_GPS"); return s && !strcmp(s, "fix") ? 9 : 0; }
 #endif
   bool isValid() override;
   long getTimestamp() override;           // epoch seconds of the fix

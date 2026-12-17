@@ -545,7 +545,8 @@ static void apexV047Tick() {
 // (scrolled to the satellites), gps-full-rx (scrolled to the receiver).
 static bool apexV047SimOpen(const char* pg) {
   if (strncmp(pg, "gps-full", 8)) return false;
-  if (getenv("WADA_GPS") && g_lv.task) { g_lv.task->setPosition(28.5383, -81.3792); wadaHostLocationFix(28.5383, -81.3792, 4.0, 30.0, 10.4, 60.0, 0); }
+  double la, lo; apexSimAt(la, lo);
+  if (getenv("WADA_GPS") && g_lv.task) { g_lv.task->setPosition(la, lo); wadaHostLocationFix(la, lo, 4.0, 30.0, 10.4, 60.0, 0); }
   apexGps7Open();
   if (s_ax7 && (!strcmp(pg, "gps-full-sky") || !strcmp(pg, "gps-full-rx"))) {
     lv_obj_t* body = lv_obj_get_child(s_ax7, 1);

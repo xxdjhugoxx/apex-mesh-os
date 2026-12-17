@@ -73,7 +73,23 @@ static void apexCfg4Save() {
   p.end();
 }
 
-static bool apexFetchWhileBrowsing() { return s_c4.fetch_browse; }
+static bool apexFetchWhileBrowsing() {
+#if defined(WADA_WEB)
+  if (getenv("APEX_SIM_TILES")) return true;   // simulator pictures: the "installed" region's tiles come from a local test server
+#endif
+  return s_c4.fetch_browse;
+}
+#if defined(WADA_WEB)
+// Simulator pictures: APEX_SIM_AT=lat,lon moves the demo fix (default: downtown Orlando, the test spot).
+// Returns false when it is not set and `dflt` is false.
+static bool apexSimAt(double& la, double& lo, bool dflt = true) {
+  la = 28.5383; lo = -81.3792;
+  const char* s = getenv("APEX_SIM_AT");
+  if (s && sscanf(s, "%lf,%lf", &la, &lo) == 2) return true;
+  la = 28.5383; lo = -81.3792;
+  return dflt;
+}
+#endif
 
 // ======================================================================
 // SD card: sizes, cluster, layout, installed regions (worker-filled)
@@ -1086,6 +1102,26 @@ static bool apexSdRemount() {
   return true;
 }
 
+// 0.4.8: the card mounted when it can be. The boot check, the wizard's maps step and USB drive
+// mode used to read the "mounted" flag only, and on a fresh setup nothing had mounted the card
+// yet: "No SD card" with a card in the slot. This runs the mount ladder (refused while the
+// computer has the card: fmSdTryMount checks apexUsbOwnsCard). UI task only.
+#if defined(WADA_WEB)
+static bool mapSdStorageMounted();   // the simulator stub (ApexUsb.inc)
+#endif
+static bool apexSdEnsureMounted() {
+  if (mapSdStorageMounted()) return true;
+#if APEX_HW && defined(HAS_TDECK_GT911)
+  apexHangPhase("sd mount");
+  const bool ok = mapSdStorageReady() && mapSdStorageMounted();
+  apexHangPhase(nullptr);
+  if (ok) { mapNoteStorageChanged(); apexSdHookInstall(sdDriveNumber()); }
+  return ok;
+#else
+  return false;
+#endif
+}
+
 // Supervisor (UI thread, ~1 s): joins home Wi-Fi when needed, runs the queue, pauses on a
 // low battery, keeps the screen on if asked, turns Wi-Fi back off if it turned it on.
 static void apexDlTick() {
@@ -1508,6 +1544,18 @@ static bool apexSdWastes() { return s_sd4.valid && s_sd4.present && apex::sdlayo
 
 static void apexStorage4RefreshCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+#if APEX_HW && defined(HAS_TDECK_GT911)
+  // 0.4.8: a real retry. A card that does not answer gets a full unmount + mount (the same
+  // ladder as boot), not just a new reading of the old state.
+  if (apexUsbOwnsCard()) { if (g_lv.task) g_lv.task->showAlert("The computer has the card: tap Done in USB drive mode first", 2500); return; }
+  s_sd_retry_after_ms = 0;
+  const bool alive = mapSdStorageMounted() && sdProbeAlive();
+  if (!alive) {
+    if (!apexSdRemount()) { if (g_lv.task) g_lv.task->showAlert("The card is busy: try again in a moment", 1800); return; }
+    if (mapSdStorageMounted()) { apexMapUseSd4(); apexMapsChanged(); }
+    if (g_lv.task) g_lv.task->showAlert(mapSdStorageMounted() ? "Card mounted" : "No card found: push it in until it clicks", 2200);
+  }
+#endif
   s_sd4.valid = false;
   apexSd4Request();
 }
@@ -1583,6 +1631,7 @@ static void apexFmtStep2() {
     return;
   }
   s_sd_format_au = apexsd::formatClusterBytes(s_sd4.card);   // 32 KB clusters (<= 32 GB)
+  apexHangPause(120000);   // 0.4.8: a big card can take a while: not a hang
   fmSdDoFormat();   // wadamesh's formatter: waits for the card to be idle, unmounts, f_mkfs FAT32,
                     // remounts, re-creates the folders (MAPS included); the internal flash is never touched
 }
@@ -2461,6 +2510,7 @@ static void apexWzBackCb(lv_event_t* e) {
 
 static void apexWzMapsStep(lv_coord_t sw, lv_coord_t btn_y) {
   if (s_ax_wz_sub == 0) {
+    if (apexSdEnsureMounted() && !s_sd4.valid) apexSd4Request();   // 0.4.8: the card, mounted before we say "No SD card"
     int y = setupHeader("Offline maps", "Maps work offline. Get one on Wi-Fi or copy it from a computer.", "Step 4 of 5");
     s_ax_wz_ssid = lv_textarea_create(s_setup_root);
     lv_obj_set_size(s_ax_wz_ssid, sw - 24 - 78, 34);
@@ -2547,7 +2597,10 @@ static bool apexSetupStep(int step, lv_coord_t sw, lv_coord_t sh, lv_coord_t btn
 // wizard-maps | wizard-area | map-max | map-missing | screensaver
 // ======================================================================
 #if defined(WADA_WEB)
+void wadaHostLocationFix(double lat, double lon, double accuracy_m, double alt_m, double speed_mps, double heading_deg, double epoch_s);
+static void ssaverSetEnabled(bool on);   // UITask.cpp
 static void apexSim4Seed() {
+  if (getenv("APEX_SIM_NO_SAVER")) ssaverSetEnabled(false);   // long picture waits: no screensaver
   static bool done = false;
   if (done) return;
   done = true;
@@ -2584,6 +2637,21 @@ static void apexSim4Seed() {
   }
   sd.maps_bytes = s_ax_inst_n ? 173746089ull + 68570112ull : 0;
   sd.hist_files = 14; sd.hist_bytes = 2300000;
+  if (const char* sdc = getenv("APEX_SIM_SD")) {   // 0.4.8 robot conditions: none | empty | florida
+    if (!strcmp(sdc, "none")) { sd = ApexSd4{}; sd.valid = true; sd.present = false; s_ax_inst_n = 0; }
+    else if (!strcmp(sdc, "empty")) { s_ax_inst_n = 0; sd.maps_bytes = 0; sd.hist_files = 0; sd.hist_bytes = 0; }
+  }
+  if (getenv("APEX_SIM_LISTING")) {   // listing pictures: today's packs (Florida z14 + Miami-Dade) on a 32 GB card
+    static const char* fl = "florida-state|state|Florida (state)|-87.635,24.399,-79.974,31.001|5|14|57867|545658738|2026-12-16";
+    static const char* md = "fl-miami-dade-county|county|Miami-Dade County, FL|-80.873,25.137,-80.063,25.979|8|16|28917|119055376|2026-12-14";
+    apex::parseRegion(fl, s_ax_cat[6]);
+    apex::parseRegion(fl, s_ax_inst[0]); s_ax_inst_size[0] = 545658738ull;
+    apex::parseRegion(md, s_ax_inst[1]); s_ax_inst_size[1] = 119055376ull;
+    s_ax_inst_n = 2;
+    sd.card = 31914983424ull; sd.total = 31902400512ull; sd.cluster = 32768; sd.fs_type = 3;
+    sd.maps_bytes = 545658738ull + 119055376ull;
+    sd.used = sd.maps_bytes + sd.hist_bytes + 4000000ull; sd.free = sd.total - sd.used;
+  }
   if (pg && (!strcmp(pg, "maps4") || !strcmp(pg, "map-dl"))) {   // a download in progress
     s_c4.nq = 2; s_c4.q[0] = s_ax_cat[0]; s_c4.q[1] = s_ax_cat[1];
     s_dl.state = AXD_RUN; s_dl.total = s_c4.q[0].bytes; s_dl.have = 59400000ull; s_dl.run_start_have = 0;
@@ -2606,13 +2674,35 @@ static void apexSim4Seed() {
   }
   snprintf(s_cfg_apex.map_srv, sizeof s_cfg_apex.map_srv, "192.168.x.x:8097");
   snprintf(s_cfg_apex.map_ssid, sizeof s_cfg_apex.map_ssid, "HomeWiFi");
-  if (getenv("APEX_SIM_PLAIN_BG")) { touchPrefsSetTimezone(3); applyTimeOffsetNow(); }   // installer pictures: US Eastern clock
+  if (getenv("APEX_SIM_PLAIN_BG")) {   // installer and listing pictures: US Eastern clock, the US/Canada radio preset
+    touchPrefsSetTimezone(3); applyTimeOffsetNow();
+    NodePrefs* np = the_mesh.getNodePrefs();
+    for (unsigned i = 0; np && i < k_mesh_radio_preset_count; ++i) {
+      const MeshRadioPreset& p = k_mesh_radio_presets[i];
+      if (strcmp(p.label, "US/Canada")) continue;
+      np->freq = p.freq_mhz; np->bw = p.bw_khz; np->sf = p.sf; np->cr = p.cr;
+      np->tx_power_dbm = meshPresetTxDbm(p); np->airtime_factor = meshPresetAirtimeFactor(p.airtime_limit_pct);
+      rememberMeshRadioPreset(p.label);
+    }
+  }
+  double la, lo;   // APEX_SIM_AT=lat,lon: where the pictures' node is (default: the demo's own)
+  if (apexSimAt(la, lo, false) && g_lv.task) {
+    g_lv.task->setPosition(la, lo);
+    if (getenv("WADA_GPS")) {   // and a live GPS fix there
+      if (NodePrefs* np = the_mesh.getNodePrefs()) np->gps_enabled = 1;
+      wadaHostLocationFix(la, lo, 4.0, 30.0, 0.0, 60.0, 0);
+    }
+  }
 }
 static void apexSim4Tick() {
   static uint32_t t0 = millis();
   static bool opened = false;
   const char* pg = getenv("APEX_SIM_PAGE");
-  if (!pg) return;
+  if (!pg) {   // 0.4.8: the robot runs without a page: the same sample data, no page opened
+    static bool seeded = false;
+    if (!seeded && getenv("APEX_ROBOT") && millis() - t0 > 4200) { seeded = true; apexSim4Seed(); }
+    return;
+  }
   if (s_dl.state == AXD_RUN && s_dl.total && s_dl.have < s_dl.total) s_dl.have += 1100000;   // the demo download moves
   if (opened || millis() - t0 < 4200) return;
   opened = true;
@@ -2725,7 +2815,7 @@ static void apexV04Tick() {
   if (!told && millis() - t0 > 6000 && !s_setup_root && !anyPopupOpen()) {
     told = true;
 #if APEX_HW
-    if (!mapSdStorageMounted()) showConfirm(kApexNoCard4, "OK", nullptr);
+    if (!apexSdEnsureMounted()) showConfirm(kApexNoCard4, "OK", nullptr);   // 0.4.8: mount, then judge
     else { apexMapUseSd4(); apexSd4Request(); }
 #endif
   }
@@ -2749,4 +2839,5 @@ static void apexV04Init() {
   touchPrefsBuildLocalTz(tz, sizeof tz);
   setenv("TZ", tz, 1);
   tzset();
+  if (g_lv.dm.list_cont) refreshThreadLists();   // 0.4.8 (B17)
 }

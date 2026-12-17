@@ -814,7 +814,17 @@ static void wioTrackerL2GpsProbe() {
 #endif  // HAS_WIO_TRACKER_L2 && WIO_TRACKER_L2_GPS_PROBE
 
 
+#include "ui-touch/ApexHangWatch.h"   // APEX 0.4.8: the hang watchdog (no-ops outside APEX builds)
+#if defined(APEX_USB_DRIVE)
+bool apexUsbHwBootRestorePhy();   // ui-touch/ApexUsbHw.cpp
+bool g_apex_usb_phy_restored = false;   // 0.4.8: drive mode was on at the last restart (SD error log)
+#endif
 void setup() {
+#if defined(APEX_USB_DRIVE)
+  // 0.4.8: before USB serial starts. A restart while USB drive mode was on left the port
+  // routed to the mass-storage controller: the computer kept an empty "USB Drive".
+  g_apex_usb_phy_restored = apexUsbHwBootRestorePhy();
+#endif
   Serial.begin(115200);
 #if defined(HAS_RAK_TAP_V2)
   delay(1500);  // USB-CDC enumeration before boot logs
@@ -1883,6 +1893,7 @@ void setup() {
 #endif
 
   board.onBootComplete();
+  apexHangStart();   // APEX 0.4.8: from here a stuck loop is caught and reported
 }
 
 #if defined(MULTI_TRANSPORT_COMPANION) && defined(HAS_TOUCH_UI) && defined(ESP32)
@@ -1922,6 +1933,7 @@ static void wifiRoamAdopt(int8_t& slot) {
 #endif
 
 void loop() {
+  apexHangBeat();   // APEX 0.4.8
 #ifdef R8_DIAG_BATT
   // TEMP diagnostic (build with -DR8_DIAG_BATT, remove after): raw battery mV
   // every 5 s to Serial AND as an on-screen toast every 8 s — the R8's

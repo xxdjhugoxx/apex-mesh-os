@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT
+// APEX Mesh OS 0.4.8: the hang watchdog for the UI + radio loop task.
+// The ESP-IDF task watchdog here only watches the idle task: a loop task blocked on a lock or
+// a bus (0.4.7: frozen screen after USB drive mode with no card) was never caught, so the
+// T-Deck stayed frozen until the owner pressed reset. A small task now checks that the loop
+// keeps beating. After kHangMs without a beat it notes what the loop was doing (the phase) in
+// memory that survives a restart, and aborts: the crash report (coredump) then holds the stuck
+// task's backtrace, and the next boot puts "hang: <phase>" in the SD error log and on screen.
+#pragma once
+#include <stdint.h>
+namespace apexhang {
+static const uint32_t kHangMs = 45000;   // longer than any legitimate loop stall (SD format, flash bursts)
+// Pure rule (host-tested): is the loop hung? started: the loop has beaten at least once.
+inline bool hung(bool started, uint32_t now, uint32_t last_beat, uint32_t paused_until) {
+  if (!started) return false;
+  if ((int32_t)(now - paused_until) < 0) return false;
+  return (uint32_t)(now - last_beat) >= kHangMs;
+}
+}  // namespace apexhang
+// The loop task, every pass.
+void apexHangBeat();
+// What the loop is doing now (a string literal): shown after a hang. nullptr = "loop".
+void apexHangPhase(const char* phase);
+// Known long work on the loop task (a card format): no hang verdict for ms.
+void apexHangPause(uint32_t ms);
+// Start the watcher task (once, at the end of setup()).
+void apexHangStart();
+// After a restart caused by a hang: the phase it was stuck in (and clears it), else nullptr.
+const char* apexHangLastReport();

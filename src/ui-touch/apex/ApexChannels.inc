@@ -20,18 +20,26 @@ static char* s_axc_srv = nullptr;          // text fetched from the map server
 static volatile bool s_axc_req = false, s_axc_done = false;
 static volatile int s_axc_err = 0;
 
+static const int kAxChFl = 8;   // the built-in Florida list
 static void apexChBuild() {
+  // 0.4.8 field bug: the scratch lists were locals (5.5 KB of stack). Built from a button tap
+  // (the wizard's Later / Next) that overflowed the T-Deck's 8-9 KB loop task: a stack-canary
+  // reboot, and the unfinished first-boot setup opened again at Welcome. All three lists now
+  // live in one heap block (PSRAM when there is some), allocated once.
+  static apexch::Entry* tmp = nullptr;   // [kAxChMax] merged list, then [kAxChFl] Florida
   if (!s_axc) {
-    s_axc = (apexch::Entry*)ps_malloc(sizeof(apexch::Entry) * kAxChMax);
-    if (!s_axc) s_axc = (apexch::Entry*)malloc(sizeof(apexch::Entry) * kAxChMax);
-    if (!s_axc) return;
+    const size_t sz = sizeof(apexch::Entry) * (kAxChMax * 2 + kAxChFl);
+    apexch::Entry* blk = (apexch::Entry*)ps_malloc(sz);
+    if (!blk) blk = (apexch::Entry*)malloc(sz);
+    if (!blk) return;
+    s_axc = blk;
+    tmp = blk + kAxChMax;
   }
+  apexch::Entry* fl = tmp + kAxChMax;
   // server lists first (newer), then the built-in Florida list; duplicates (same key) once
-  apexch::Entry tmp[kAxChMax];
   int n = 0;
   if (s_axc_srv && s_axc_srv[0]) n = apexch::parseDir(s_axc_srv, tmp, kAxChMax, apexChSha);
-  apexch::Entry fl[8];
-  const int nf = apexch::parseDir(apexch::kFloridaDir, fl, 8, apexChSha);
+  const int nf = apexch::parseDir(apexch::kFloridaDir, fl, kAxChFl, apexChSha);
   for (int i = 0; i < nf && n < kAxChMax; ++i) {
     bool dup = false;
     for (int j = 0; j < n && !dup; ++j) dup = !memcmp(tmp[j].key, fl[i].key, 16);

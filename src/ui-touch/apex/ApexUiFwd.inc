@@ -1,3 +1,4 @@
+#include "../ApexHangWatch.h"   // 0.4.8
 // SPDX-License-Identifier: MIT
 // APEX Mesh OS: forward declarations for the hooks UITask.cpp calls before
 // apex/ApexUi.inc (the implementation) is included further down the file.
@@ -150,6 +151,7 @@ static bool apexV046SimOpen(const char* pg);
 
 // 0.4.5: USB drive mode (apex/ApexUsb.inc)
 static bool apexUsbOwnsCard();
+static void apexRobotTick();   // 0.4.8: the simulator robot (ApexSimRobot.inc; empty on the device)
 static void apexUsbStartCb(lv_event_t* e);
 static void apexUsbTick();
 static void apexUsbNewMapsTick();

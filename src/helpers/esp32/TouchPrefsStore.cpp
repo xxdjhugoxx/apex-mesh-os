@@ -3250,6 +3250,9 @@ bool touchPrefsSetSetupDone(bool done) {
   bool ok = s_prefs.putBool(KEY_SETUP_DONE, done);
   s_prefs.end();
   s_begun = s_prefs.begin(TOUCH_NS, true);
+  // APEX 0.4.8: write it through now. The file backend writes after 750 ms of quiet; a reboot
+  // in that window (0.4.7: a crash right after setup) brought the wizard back at Welcome.
+  touchPrefsFlush(2000);
   return ok;
 }
 

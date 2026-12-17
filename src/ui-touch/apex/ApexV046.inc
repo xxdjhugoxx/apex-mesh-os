@@ -435,17 +435,22 @@ void wadaHostLocationFix(double lat, double lon, double accuracy_m, double alt_m
 // Florida) | gps-details | chat-chip (the privacy chip) | settings-display (Auto-dim rows)
 static bool apexV046SimOpen(const char* pg) {
   if (!strcmp(pg, "gps-details")) {
-    if (getenv("WADA_GPS") && g_lv.task) { g_lv.task->setPosition(28.5383, -81.3792); wadaHostLocationFix(28.5383, -81.3792, 4.0, 30.0, 12.0, 60.0, 0); }
+    double la, lo; apexSimAt(la, lo);
+    if (getenv("WADA_GPS") && g_lv.task) { g_lv.task->setPosition(la, lo); wadaHostLocationFix(la, lo, 4.0, 30.0, 12.0, 60.0, 0); }
     apexGpsDetailsOpen();
     return true;
   }
-  if (!strcmp(pg, "chat-public") && g_lv.task) {
+  // chat-public: the Public channel; chats: the chat list; chat-dm: APEX_SIM_THREAD's private chat (default Sanne)
+  if ((!strcmp(pg, "chat-public") || !strcmp(pg, "chats") || !strcmp(pg, "chat-dm")) && g_lv.task) {
     closeAppDrawer();
     goToTab(CHAT_INBOX_TAB_INDEX);
+    if (!strcmp(pg, "chats")) { refreshThreadLists(); return true; }   // the row times in the seeded zone
+    const bool dm = !strcmp(pg, "chat-dm");
+    const char* want = dm ? (getenv("APEX_SIM_THREAD") ? getenv("APEX_SIM_THREAD") : "Sanne") : "Public";
     for (int i = 0; i < 64; ++i) {
       bool ch = false; uint16_t un = 0; uint32_t ts = 0; char nm[UITask::MAX_THREAD_NAME + 1];
       if (!g_lv.task->getThreadInfo(i, ch, un, ts, nm, sizeof nm)) continue;
-      if (ch && !strcmp(nm, "Public")) { openThreadDetailByIdx(i, true); break; }
+      if (ch != dm && !strcmp(nm, want)) { openThreadDetailByIdx(i, ch); break; }
     }
     return true;
   }
@@ -453,10 +458,12 @@ static bool apexV046SimOpen(const char* pg) {
   if (!strcmp(pg, "cc")) { openControlCenter(); return true; }
   if (strcmp(pg, "map-locate") && strcmp(pg, "map-recenter") && strcmp(pg, "map-z16") && strcmp(pg, "map-gray")) return false;
   s_ax_sim_maxz = 13;
+  if (const char* ts = getenv("APEX_SIM_TILES")) touchPrefsSetTileServer(ts);   // pictures: a local test tile server
   s_ax_pos_loaded = true; s_ax_man = false; s_ax_lf_t = 0; s_ax_lf_lat = s_ax_lf_lon = 0;
-  if (getenv("WADA_GPS") && g_lv.task) {   // a live fix in downtown Orlando, moving north-east
-    g_lv.task->setPosition(28.5383, -81.3792);
-    wadaHostLocationFix(28.5383, -81.3792, 4.0, NAN, 12.0, 60.0, 0);
+  double sla, slo; apexSimAt(sla, slo);
+  if (getenv("WADA_GPS") && g_lv.task) {   // a live fix (downtown Orlando unless APEX_SIM_AT), moving north-east
+    g_lv.task->setPosition(sla, slo);
+    wadaHostLocationFix(sla, slo, 4.0, NAN, 12.0, 60.0, 0);
   } else if (g_lv.task) {
     g_lv.task->setPosition(0.0, 0.0);
   }
@@ -464,7 +471,8 @@ static bool apexV046SimOpen(const char* pg) {
   goToTab(MAP_TAB_INDEX);
   if (!strcmp(pg, "map-gray")) { apexMapGoTo(30.0, -84.0, 5); return true; }
   if (!strcmp(pg, "map-z16")) { apexMapGoTo(28.5383, -81.3792, 16); return true; }
-  apexLocate(false);
+  if (const char* z = getenv("APEX_SIM_ZOOM")) { s_ax_sim_maxz = 16; s_map_zoom = (uint8_t)atoi(z); apexLocate(true); }   // pictures: street level
+  else apexLocate(false);
   if (!strcmp(pg, "map-recenter")) apexMapGoTo(s_map_center_lat + 0.01, s_map_center_lon + 0.01, 0);
   return true;
 }

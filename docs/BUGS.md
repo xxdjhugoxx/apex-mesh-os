@@ -1,0 +1,148 @@
+# APEX Mesh OS: known bugs (0.4.8 stability release)
+
+Every bug reported since 0.4.0 that has not been confirmed fixed on a real T-Deck.
+Each entry: what you see, steps, cause, fix, the automated test, and the step in
+DEVICE-TEST.md "0.4.8 full check" (O.n) that confirms it on hardware.
+
+Status words:
+- **fixed**: fixed in code, the automated test passes, hardware check pending.
+- **open**: not fixed yet.
+- **confirmed**: checked on the T-Deck by Hugo.
+
+## Found in the 0.4.7 field test (17 Dec 2026)
+
+### B1. Later on "Offline maps" restarts setup at Welcome — fixed
+- **Steps:** a fresh install, then setup: Get Started, Next, Next, time zone, Next, Later on Offline maps (Wi-Fi).
+- **Cause:** the T-Deck restarted. Later opens "Channels in your area", whose list builder (`apexChBuild`) kept
+  about 5.5 KB of temporary lists on the UI task's stack (8-9 KB in all). The stack overflowed, the T-Deck
+  rebooted, setup was not marked done, so it opened again at Welcome. It looked like a UI loop; it was a crash.
+- **Fix:** the lists live in one heap block, allocated once. Setup-done is written through at once (B3).
+- **Tests:**
+  - `scripts/apex/test-wizard-walk.sh` (Later, Skip, Back paths, with and without a card, then a restart:
+    the wizard must not open again);
+  - `scripts/apex/check-stack-frames.sh` (fails the release when any function puts 2 KB or more on the
+    UI stack; the simulator cannot see a stack overflow, so this reads the firmware itself).
+- **Device check:** O.2.
+
+### B2. Skip on the first setup page also restarts setup — fixed (cause shared with B1/B3)
+- **Steps:** a fresh install, then Skip on Welcome.
+- **Cause:**
+  - Skip shows only the time zone, then Home. The simulator walk shows no UI path back to Welcome.
+  - On the device the same T-Deck had the B1 crash and the B4 drive-mode state, so a crash and restart
+    soon after Skip reopened setup: "setup done" sat in the prefs writer's 750 ms queue and was lost.
+  - The photo of Settings > Diagnostics > Last reset will confirm which one.
+- **Fix:** setup-done is flushed to storage right away (`touchPrefsSetSetupDone`), plus B1 and B4.
+- **Test:** test-wizard-walk.sh path SKIP_P1, with no SD card and with one, then a relaunch.
+- **Device check:** O.1.
+
+### B3. A restart right after setup brings the wizard back — fixed
+- **Cause:** the prefs file backend writes after 750 ms of quiet, so a crash inside that window lost "setup done".
+- **Fix:** written through (`touchPrefsFlush(2000)`) when setup is marked done.
+- **Test:** test-wizard-walk.sh "half" path: the power goes in the middle of setup, the wizard resumes and
+  finishes, and the next start stays on Home.
+
+### B4. "No SD card" after the wizard (after USB drive mode + Write maps) — fixed
+- **Steps:** USB drive mode, write maps from the installer, then a restart (the B1 crash). The T-Deck says "No SD card".
+- **Cause:** the boot check, the setup maps step and drive mode only read the "mounted" flag. Nothing mounted
+  the card on that path: a fresh boot into setup never ran the mount, so a good card showed as missing.
+- **Fix:**
+  - `apexSdEnsureMounted()` runs the full mount (all 7 steps) before any "no card" verdict: at boot, on the
+    setup maps step, and before drive mode starts.
+  - Storage > "Check the card again" now does a full remount (unmount, then mount at a safe clock) and says
+    "Card mounted" or "No card found: push it in until it clicks".
+- **Tests:**
+  - host test `test_apex_v048` (drive mode, then a restart without Done: the card is mounted);
+  - robot conditions nosd / sdempty / sdflorida.
+- **Device check:** O.4, O.5.
+
+### B5. Windows shows "USB Drive (D:)" with no size bar — fixed
+- **Cause, two ways to get there:**
+  1. Drive mode started with no card mounted (B4). USB came up with no card behind it, an empty drive.
+  2. A restart while drive mode was on: the USB port stays routed to the drive (those routing bits survive a
+     software or crash restart), so the computer keeps an empty drive and USB serial is gone.
+- **Fix:**
+  - Drive mode refuses to start without a mounted card: "No SD card found, so USB drive mode did not start...".
+  - At boot the USB routing goes back to normal, and the SD error log notes "usb left on".
+- **Test:** host test (state machine: start, then no card, gives kFailed and back to normal).
+- **Device check:** O.6, O.9.
+
+### B6. The T-Deck freezes in USB drive mode with no card or a card that stops answering — fixed
+- **Symptom:** the screen is stuck, no touch or trackball; only reset helps.
+- **Cause, two parts:**
+  1. The computer's reads and writes went through the 0.4.4 write hook: 3 retries, each one re-initialising
+     the card, all holding the shared SPI bus (the card and the LoRa radio share it). With a missing or dead
+     card, Windows retries without end, so the UI/radio loop waited on the bus almost all the time.
+  2. The task watchdog only watched the idle task, never the UI/radio loop. A stuck loop was never caught.
+- **Fix:**
+  - Drive mode reads and writes straight to the driver, with no retries (the computer retries itself).
+  - After 4 failures in a row, or one transfer over 3 s, the drive goes "no media" at once; the T-Deck ends
+    drive mode and says "The SD card stopped answering...".
+  - New hang watchdog: if the loop stops for 45 s, it notes what it was doing ("sd mount", "usb drive done",
+    ...) and restarts with a crash report. After the restart, the SD error log and a message say where it was stuck.
+- **Tests:**
+  - host test (the hang rule: pause, wrap-around);
+  - the robot's "beat" lines (a run with no beat for 20 s fails);
+  - the firmware build.
+- **Device check:** O.7, O.8.
+
+### B7. Drive mode vs. giving the card back: a transfer in flight — fixed
+- **Cause:** Done released the card driver while the computer could still be reading. The old "busy" flag
+  had a gap, so a read could run on a released driver (a hang or a crash).
+- **Fix:** one lock. A computer transfer waits at most 200 ms for it; giving back waits up to 3 s.
+- **Test:** code review plus robot; hardware O.6 (Done in the middle of a copy).
+
+### B8. A card named MESHCOMOD shows that upstream name on the computer — fixed
+- **Fix:** drive mode renames a card called MESHCOMOD (or unnamed) to APEX; any other name the owner gave stays.
+- **Device check:** O.6.
+
+### B9. MSC errors were invisible — fixed
+- **Fix:** the SD error log (Storage > SD error log) now records, for drive mode:
+  - start, start refused, eject, unplug, card lost;
+  - read and write sector errors (with the LBA), "busy" refusals;
+  - the remount result, "usb left on", and a hang report.
+
+### B17. Chat list times stay in the old time zone — fixed
+- **Steps:** have chats, then pick or change the time zone (setup, Settings > Clock). The thread rows keep
+  the old zone (UTC on a fresh install) until a restart; the open chat and the clock are right.
+- **Cause:** the list redraws only when its "change signature" changes, and the signature left out the
+  zone, the 12/24 h setting and the date. The same gap kept a row from yesterday showing "HH:MM" instead of
+  its date after midnight.
+- **Fix:** the signature includes the zone, the 12/24 h setting and the local date; a zone change also
+  redraws the list at once.
+- **Test:** the simulator, before and after: rows match the clock after the zone is set in the same run.
+- **Device check:** O.3.
+
+## Older field reports, fixed but not yet confirmed on the T-Deck
+
+| # | Report | Fixed in | Check |
+|---|---|---|---|
+| B10 | "Update (keeps data)" bricked the T-Deck | 0.4.1: Update disabled on the installer; release.sh validates every manifest | O.0 (install with erase only) |
+| B11 | Clock in UTC after a fresh install; no "Time zone not set" banner on Map | 0.4.1 / 0.4.2 | O.1, O.3 |
+| B12 | GPS icon flapping between Fix and Searching | 0.4.2: 30 s hysteresis (host test) | O.10 |
+| B13 | Map "Download maps" button did nothing | 0.4.2 | O.11 |
+| B14 | SD write error E5 at 74 % of Florida; no Retry button | 0.4.4: silent recovery, Retry now + countdown (host tests) | O.12 |
+| B15 | "Around me" with no fix said "Nothing on the server" | 0.4.4 | O.11 |
+| B16 | Upstream double-diamond logo on the lock screen | 0.4.1 | O.13 |
+
+## Open
+
+| # | Bug | Status |
+|---|---|---|
+| B18 | Low battery and sleep/wake with real power states | the simulator has no battery, so on hardware only: O.14 |
+
+## How bugs are found automatically (release gate)
+
+`tools/release.sh` stops the release unless all of these pass:
+1. **Host tests** `scripts/run-host-tests.sh` (includes test_apex_v048).
+2. **Stack frames** `scripts/apex/check-stack-frames.sh`.
+3. **Wizard walk** `scripts/apex/test-wizard-walk.sh`.
+4. **Robot** `scripts/apex/robot.sh`:
+   - *Walk:* presses every button, switch and tab once.
+   - *Monkey:* random taps, holds, drags, keys, Esc, tab changes, sleep/wake, with a fixed seed so a
+     failure replays.
+   - *Conditions:* fresh, no SD, empty SD, SD with Florida, no GPS, GPS fix, sleep/wake, no SD + no Wi-Fi +
+     GPS, and the saved data of 0.4.4 and 0.4.7 (upgrade).
+   - *Fails on:* a crash, a hang, the wizard opening by itself, a screen with nothing to tap that Esc does not
+     leave, an upstream name (Kaj, wadamesh, MESHCOMOD; the GPL credit is allowed), a LAN address, a 0,0
+     position.
+   - *Lists for review:* buttons with no visible effect, cut-off text, error text with no button.

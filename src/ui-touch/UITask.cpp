@@ -20765,6 +20765,8 @@ static void applyTimeOffsetNow() {
   touchPrefsBuildLocalTz(tz, sizeof tz);   // rebuilds from the saved offset
   setenv("TZ", tz, 1);
   tzset();                                  // every later localtime_r() reflects it
+  // APEX 0.4.8 (B17): the chat list rows show times drawn in the old zone until redrawn.
+  if (g_lv.dm.list_cont) refreshThreadLists();
   // The Clock page's "By hand (local time)" field was filled in the OLD zone. Left as it
   // was, "Set clock" right after a zone change read those digits in the new zone and put
   // the clock off by the difference (#699).
@@ -53761,6 +53763,12 @@ static void refreshChatList(LvChatPanel& p) {
   mix(s_avatar_gen);   // Settings > Theme > Chat icons redraws the rows
   mix(s_nick_gen);     // so does a contact's new nickname
   mix(s_deliv_gen);    // and a sent DM turning delivered (#670)
+  {   // APEX 0.4.8 (B17): the row times depend on the zone, the 12/24 h setting and today's date
+    if (const char* tz = getenv("TZ")) for (const char* c = tz; *c; ++c) mix((uint8_t)*c);
+    time_t now = time(nullptr); struct tm tn; localtime_r(&now, &tn);
+    mix((uint32_t)(tn.tm_year * 400 + tn.tm_yday));
+    char hm[12]; fmtClockHM(hm, sizeof hm, &tn); mix(strchr(hm, 'M') ? 12u : 24u);
+  }
   mix(p.inbox_combined ? 0xF1u + s_chats_filter + ((uint32_t)s_chats_unread_mode << 8) : 0u);
   const bool unreplied_mode = p.inbox_combined && s_chats_unread_mode == TOUCH_CHATS_UNREPLIED;
   for (int i = 0; i < count; ++i) {
@@ -67138,6 +67146,7 @@ static void drawerStepCb(lv_event_t* e) {
 #include "apex/ApexV047.inc" // APEX Mesh OS 0.4.7: full GPS details (MIT)
 #include "apex/ApexChannels.inc" // APEX Mesh OS 0.4.7: channels in your area (MIT)
 #include "apex/ApexUsb.inc"  // APEX Mesh OS 0.4.5: USB drive mode (MIT)
+#include "apex/ApexSimRobot.inc" // APEX Mesh OS 0.4.8: the simulator robot (WADA_WEB only) (MIT)
 static void openAppDrawer() {
   if (apexHomeEnabled() && !s_apex_wada_drawer) apexRenderHome();   // APEX tiles take the drawer's place
   else renderAppDrawer(true);
@@ -75006,6 +75015,9 @@ static void setupWizardClose() {
   g_set_modal.wifi_ssid_ta = nullptr;       // we borrowed these for the scan popup
   g_set_modal.wifi_pwd_ta  = nullptr;
   hideKb();
+#if defined(WADA_WEB)
+  if (s_setup_root) printf("[setup] close, done=%d\n", touchPrefsGetSetupDone() ? 1 : 0);   // scripts/apex/test-wizard-walk.sh
+#endif
   if (s_setup_root) { popupClose(&s_setup_root); }
   s_setup_name_ta = nullptr;
   s_setup_region_list = nullptr;
@@ -75206,6 +75218,9 @@ static void setupShowStep(int step) {
   s_setup_ssid_ta = nullptr;
   s_setup_pwd_ta = nullptr;
   s_setup_step = step;
+#if defined(WADA_WEB)
+  printf("[setup] step %d\n", step);   // scripts/apex/test-wizard-walk.sh
+#endif
 
   const lv_coord_t sw = lv_disp_get_hor_res(nullptr);
   const lv_coord_t sh = lv_disp_get_ver_res(nullptr);
@@ -75333,6 +75348,9 @@ static void setupWizardOpen() {
   styleSurface(s_setup_root, COLOR_BG, 0);
   lv_obj_set_style_pad_all(s_setup_root, 0, LV_PART_MAIN);
   lv_obj_clear_flag(s_setup_root, LV_OBJ_FLAG_SCROLLABLE);
+#if defined(WADA_WEB)
+  printf("[setup] open\n");   // scripts/apex/test-wizard-walk.sh: once per boot at most, never after "done"
+#endif
   s_setup_region_sel = -1;
   setupShowStep(0);
   lv_obj_move_foreground(s_setup_root);
@@ -75370,6 +75388,9 @@ static void setupWizardMaybeOpen() {
 // UI. Finishing reboots (to apply region/Wi-Fi); Skip just closes again.
 static void setupRerunCb(lv_event_t* e) {
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+#if defined(WADA_WEB)
+  printf("[setup] rerun\n");   // the user asked for it: not "the wizard reopened by itself"
+#endif
 #if defined(ESP32)
   s_setup_ble_touched = false;   // a rerun shows Bluetooth as it is
 #endif

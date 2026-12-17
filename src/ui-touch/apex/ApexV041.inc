@@ -1182,6 +1182,7 @@ static void apexTzKeep() {
 #endif
   setenv("TZ", want, 1);
   tzset();
+  if (g_lv.dm.list_cont) refreshThreadLists();   // 0.4.8 (B17): the rows were drawn in the wrong zone
 }
 
 // ======================================================================
@@ -1455,9 +1456,10 @@ static void apexV041Tick() {
 
 #if defined(WADA_WEB)
 // Simulator screenshots: APEX_SIM_PAGE = lock | gps | home | map-nofix (APEX_SIM_GPS sets the state).
+static void hwRebuild();   // home widgets (UITask.cpp)
 static bool apexSim41Open(const char* pg) {
   if (!strcmp(pg, "gps")) { closeAppDrawer(); openSettingsCategory(CAT_GPS); return true; }
-  if (!strcmp(pg, "home")) { return true; }
+  if (!strcmp(pg, "home")) { hwRebuild(); return true; }   // the seeded radio, clock and position
 #if CAP_LOCK_SCREEN
   if (!strcmp(pg, "lock")) {
     apexNotePush(apexnotes::kMapDone, "Map ready", "Miami-Dade County, FL");

@@ -117,7 +117,9 @@ extern "C" esp_err_t esp_read_mac(uint8_t* mac, esp_mac_type_t) {
 void (*g_wada_restart_hook)() = nullptr;   // web/platform installs the real restart
 void EspClass::restart() { esp_restart(); }
 extern "C" void esp_restart(void) {
+  printf("[sim] restart\n");   // APEX 0.4.8: the robot relaunches on the same data (a reboot, not an end)
   fflush(stdout);
+  fflush(stderr);
   if (g_wada_restart_hook) g_wada_restart_hook();
   _exit(0);
 }

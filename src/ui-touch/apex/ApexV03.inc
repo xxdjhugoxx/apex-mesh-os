@@ -469,7 +469,7 @@ static void apexSimTick() {
     s_cfg_apex.team_on = true;
   }
   const char* pg = getenv("APEX_SIM_PAGE");
-  if (!opened && pg && seeded && millis() - t0 > 4000) {
+  if (!opened && pg && seeded && millis() - t0 > 4600) {   // after apexSim4Seed (4.2 s)
     opened = true;
     closeAppDrawer();
     if (!strcmp(pg, "storage")) openSettingsCategory(CAT_APEX_STORAGE);
@@ -490,6 +490,7 @@ static void apexSimTick() {
 static void apexV03Tick() {
 #if defined(WADA_WEB)
   apexSimTick();
+  apexRobotTick();
 #endif
   apexV04Tick();
   apexTeamTick();

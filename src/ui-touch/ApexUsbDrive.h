@@ -53,6 +53,32 @@ inline State step(State s, Event e) {
 }
 // The card belongs to the computer: no mount, no file, no health probe on the T-Deck.
 inline bool cardIsHosts(State s) { return s == kExposed || s == kHostIn; }
+
+// 0.4.8: getting the card back. Drive mode is RAM state only, so a restart in the middle
+// (no Done, a crash, the power key) boots with kOff: the card is the T-Deck's again and the
+// boot check mounts it (it no longer just asks "is it mounted?"). After Done / eject /
+// unplug a card that does not answer at once gets more tries before the T-Deck gives up.
+struct Remount {
+  static constexpr uint8_t kTries = 4;          // the first try plus 3 more
+  static constexpr uint32_t kGapMs = 3000;      // a card mid-write can need seconds to settle
+  uint8_t left = 0;
+  uint32_t next_ms = 0;
+  void start(uint32_t now) { left = kTries; next_ms = now; }
+  bool due(uint32_t now) const { return left && (int32_t)(now - next_ms) >= 0; }
+  // After a try: true = done (mounted, or out of tries; `gave_up` says which).
+  bool result(bool ok, uint32_t now, bool* gave_up) {
+    if (gave_up) *gave_up = false;
+    if (ok) { left = 0; return true; }
+    if (left) --left;
+    if (!left) { if (gave_up) *gave_up = true; return true; }
+    next_ms = now + kGapMs;
+    return false;
+  }
+  bool pending() const { return left != 0; }
+};
+// Boot and "Check the card again": mount when the card is not up and the computer does not
+// have it. Never just report "No SD card" from the mounted flag alone.
+inline bool shouldMount(bool mounted, State s) { return !mounted && !cardIsHosts(s) && s != kGiveBack; }
 // The full-screen notice is up.
 inline bool screenUp(State s) { return s != kOff; }
 // What the notice says under its title.

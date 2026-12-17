@@ -16,6 +16,7 @@
 // A copy cut short leaves a file whose PMTiles header points past its end: the map and the
 // Storage scan both ignore it (apexusb::classify).
 
+#include "../ApexHangWatch.h"
 static apexusb::State s_usb_state = apexusb::kOff;
 static volatile bool s_usb_ev_mount = false, s_usb_ev_eject = false, s_usb_ev_unplug = false;
 static volatile uint64_t s_usb_bytes_w = 0, s_usb_bytes_r = 0;
@@ -24,29 +25,59 @@ static lv_obj_t* s_usb_scr = nullptr;
 static lv_obj_t* s_usb_status = nullptr;
 static lv_obj_t* s_usb_copied = nullptr;
 static bool s_usb_paused_dl = false;
+static bool s_usb_failed = false;
+static bool s_usb_lost = false;          // 0.4.8: the card stopped answering in drive mode
+static apexusb::Remount s_usb_remount;   // 0.4.8: the card back after drive mode
    // TinyUSB took the USB port: serial is back after a restart
 static char s_usb_before[kAxInstMax][40];
 static int s_usb_before_n = 0;
 static uint32_t s_usb_gen_wait = 0;      // s_ax_inst_gen to wait for after giving the card back
 
+#if defined(WADA_WEB)
+static void apexSdFileEvent(const char*, int, int, size_t, size_t, uint64_t, uint8_t) {}   // simulator: no SD error log
+#endif
 static bool apexUsbOwnsCard() { return apexusb::cardIsHosts(s_usb_state) || s_usb_state == apexusb::kGiveBack; }
 
 #if APEX_HW && defined(APEX_USB_DRIVE) && defined(HAS_TDECK_GT911)
 #include "../ApexUsbHw.h"
+static bool apexUsbExposeHw();
 static bool apexUsbExpose() {
+  apexHangPhase("usb drive start");
+  const bool ok = apexUsbExposeHw();
+  apexHangPhase(nullptr);
+  return ok;
+}
+static bool apexUsbExposeHw() {
   apexUsbHwLabelCard(sdDriveNumber());   // a blank card shows as "APEX" on the computer
   fmSdUnmount();
   if (!apexUsbHwExpose(PIN_SD_CS, tdeckSharedSPI(), g_sd_operating_hz ? g_sd_operating_hz : 4000000)) return false;
   s_usb_serial_gone = true;
   return true;
 }
-static void apexUsbTakeBack() { apexUsbHwTakeBack(); }
+static void apexUsbTakeBack() { apexHangPhase("usb drive done"); apexUsbHwTakeBack(); apexHangPhase(nullptr); }
 static void apexUsbPollHw() {
   ApexUsbHwEvents ev = apexUsbHwTake();
   if (ev.mount) s_usb_ev_mount = true;
-  if (ev.eject) s_usb_ev_eject = true;
-  if (ev.unplug) s_usb_ev_unplug = true;
+  if (ev.eject) { s_usb_ev_eject = true; apexSdFileEvent("usb eject", 1, 0, 0, 0, 0, 0); }
+  if (ev.unplug) { s_usb_ev_unplug = true; apexSdFileEvent("usb unplug", 1, 0, 0, 0, 0, 0); }
+  if (ev.lost) { s_usb_ev_unplug = true; s_usb_lost = true; apexSdFileEvent("usb card lost", -1, EIO, ev.rd_err + ev.wr_err, 0, (uint64_t)ev.last_err_lba * 512u, 0); }
   s_usb_bytes_w = ev.bytes_w; s_usb_t_first = ev.t_first; s_usb_t_last = ev.t_last;
+  // 0.4.8: MSC-level errors into the SD error log (Storage > SD error log), once per change
+  static uint32_t rd = 0, wr = 0, bz = 0;
+  if (ev.rd_err != rd) { apexSdFileEvent("usb read", -1, EIO, ev.rd_err, 0, (uint64_t)ev.last_err_lba * 512u, 0); rd = ev.rd_err; }
+  if (ev.wr_err != wr) { apexSdFileEvent("usb write", -1, EIO, ev.wr_err, 0, (uint64_t)ev.last_err_lba * 512u, 0); wr = ev.wr_err; }
+  if (ev.busy != bz && ev.busy - bz >= 10) { apexSdFileEvent("usb busy", -1, EBUSY, ev.busy, 0, 0, 0); bz = ev.busy; }
+}
+static const char* apexUsbFailText() {
+  switch (apexUsbHwLastFail()) {
+    case kUsbHwNoCard:    return "No SD card found. Push the card in until it clicks, then try again.";
+    case kUsbHwNoSectors: return "The SD card did not answer. Take it out, put it back, then try again.";
+    case kUsbHwMsc:
+    case kUsbHwUsb:       return "USB drive mode could not start. Restart the T-Deck and try again.";
+    case kUsbHwCardLost:  return "The SD card stopped answering, so USB drive mode ended. Take the card out, "
+                                 "put it back, then Storage > Check the card again.";
+    default:              return "USB drive mode could not start.";
+  }
 }
 #else
 static bool apexUsbExpose() {
@@ -58,6 +89,7 @@ static bool apexUsbExpose() {
 }
 static void apexUsbTakeBack() {}
 static void apexUsbPollHw() {}
+static const char* apexUsbFailText() { return "USB drive mode could not start."; }
 #endif
 
 static void apexUsbSetStatus() {
@@ -127,13 +159,22 @@ static void apexUsbScreenOpen() {
 
 #if defined(WADA_WEB)
 // Simulator: the card is "there" and always idle (the firmware's storage code is not built).
-static bool mapSdStorageMounted() { return true; }
+// 0.4.8: APEX_SIM_SD=none (no card) | empty | florida (default: a card).
+static bool apexSimCardIn() { const char* s = getenv("APEX_SIM_SD"); return !(s && !strcmp(s, "none")); }
+static bool mapSdStorageMounted() { return apexSimCardIn(); }
 static bool sdRuntimeLifecycleBusy() { return false; }
-static bool fmSdTryMount() { return true; }
+static bool fmSdTryMount() { return apexSimCardIn(); }
 #endif
 static void apexUsbStartDo() {
   if (s_usb_state != apexusb::kOff) return;
-  if (!mapSdStorageMounted()) { if (g_lv.task) g_lv.task->showAlert("No SD card", 1600); return; }
+  // 0.4.8: never an empty drive on the computer. The card is mounted (the full ladder) and
+  // answers, or drive mode does not start and says why.
+  if (!apexSdEnsureMounted()) {
+    apexSdFileEvent("usb start", -1, ENODEV, 0, 0, 0, 0);
+    showConfirm("No SD card found, so USB drive mode did not start.\n\nPush the card in until it clicks, then try again "
+                "(Storage > Check the card again).", "OK", nullptr);
+    return;
+  }
   s_usb_bytes_w = s_usb_bytes_r = 0; s_usb_t_first = s_usb_t_last = 0;
 #if APEX_HW && defined(APEX_USB_DRIVE) && defined(HAS_TDECK_GT911)
   apexUsbHwReset();
@@ -155,9 +196,26 @@ static void apexUsbStartCb(lv_event_t* e) {
               "The mesh keeps running.", "Start", apexUsbStartDo);
 }
 
+static void apexUsbRemountTick();
 // UI task, every tick.
 static void apexUsbTick() {
   using namespace apexusb;
+#if APEX_HW && defined(APEX_USB_DRIVE)
+  { extern bool g_apex_usb_phy_restored; static bool told = false;   // 0.4.8: drive mode was on at the last restart
+    if (!told && millis() > 8000) { told = true; if (g_apex_usb_phy_restored) apexSdFileEvent("usb left on", 0, 0, 0, 0, 0, 0); } }
+#endif
+  { static bool told = false;   // 0.4.8: the hang watchdog restarted the T-Deck
+    if (!told && millis() > 8000) {
+      told = true;
+      if (const char* ph = apexHangLastReport()) {
+        apexSdFileEvent(ph, -1, ETIMEDOUT, 0, 0, 0, 0);
+        char b[120];
+        snprintf(b, sizeof b, "The T-Deck was stuck (%s) and restarted itself. A crash report was saved "
+                 "(Settings > Diagnostics).", ph);
+        showConfirm(b, "OK", nullptr);
+      }
+    } }
+  apexUsbRemountTick();
   if (s_usb_state == kOff) return;
   if (s_usb_state == kWaitIdle) {
     bool idle = !sdRuntimeLifecycleBusy();
@@ -169,8 +227,10 @@ static void apexUsbTick() {
     if (!apexUsbExpose()) {
       s_usb_state = step(s_usb_state, kExposeFail);
       apexUsbTakeBack();
+      apexSdFileEvent("usb start", -1, ENODEV, 0, 0, 0, 0);
     } else {
       s_usb_state = step(s_usb_state, kExposeOk);
+      apexSdFileEvent("usb start", 1, 0, 0, 0, 0, 0);
     }
     apexUsbSetStatus();
     return;
@@ -182,23 +242,37 @@ static void apexUsbTick() {
   static uint32_t last = 0;
   if (millis() - last > 500) { last = millis(); apexUsbSetStatus(); }
   if (s_usb_state == kGiveBack || s_usb_state == kFailed) {
-    const bool failed = s_usb_state == kFailed;
+    s_usb_failed = s_usb_state == kFailed || s_usb_lost;
+    s_usb_lost = false;
     apexUsbTakeBack();
     s_usb_state = step(s_usb_state, kRemounted);   // -> kOff: mounts allowed again
-    const bool ok = fmSdTryMount();
-    mapNoteStorageChanged();
-#if APEX_HW && CAP_MAP_PMTILES
-    if (ok) { apexSdHookInstall(sdDriveNumber()); apexMapUseSd4(); s_usb_gen_wait = s_ax_inst_gen; apexSd4Request(); }
-    if (s_usb_paused_dl) { s_c4.dl_paused = false; s_usb_paused_dl = false; s_dl.next_try_ms = millis() + 3000; }
-#endif
+    s_usb_remount.start(millis());                  // 0.4.8: mounted below, with retries
     apexUsbScreenClose();
-    if (g_lv.task) {
-      if (failed) g_lv.task->showAlert("USB drive mode could not start", 2500);
-      else if (!ok) g_lv.task->showAlert("The SD card did not come back: take it out and put it in again", 3500);
-    }
     char b[64];
     apexusb::copied(s_usb_bytes_w, s_usb_t_last - s_usb_t_first, b, sizeof b);
     if (s_usb_bytes_w) Serial.printf("[apex-usb] %s\n", b);
+  }
+}
+// 0.4.8: the card back after drive mode. A card the computer just wrote can take a few
+// seconds to answer: up to 4 full mounts, 3 s apart, before asking to reseat it.
+static void apexUsbRemountTick() {
+  if (!s_usb_remount.due(millis())) return;
+  s_sd_retry_after_ms = 0;   // our own retry: no mount backoff
+  apexHangPhase("sd remount after usb");
+  const bool ok = fmSdTryMount();
+  apexHangPhase(nullptr);
+  bool gave_up = false;
+  if (!s_usb_remount.result(ok, millis(), &gave_up)) return;
+  mapNoteStorageChanged();
+#if APEX_HW && CAP_MAP_PMTILES
+  if (ok) { apexSdHookInstall(sdDriveNumber()); apexMapUseSd4(); s_usb_gen_wait = s_ax_inst_gen; apexSd4Request(); }
+  if (s_usb_paused_dl) { s_c4.dl_paused = false; s_usb_paused_dl = false; s_dl.next_try_ms = millis() + 3000; }
+#endif
+  Serial.printf("[apex-usb] card back: %s\n", ok ? "mounted" : "did not answer");
+  apexSdFileEvent(ok ? "usb remount ok" : "usb remount", ok ? 1 : -1, ok ? 0 : ENODEV, 0, 0, 0, 0);
+  if (g_lv.task) {
+    if (s_usb_failed) showConfirm(apexUsbFailText(), "OK", nullptr);
+    else if (gave_up) g_lv.task->showAlert("The SD card did not come back: take it out and put it in again, then Storage > Check the card again", 4000);
   }
 }
 // After the card is back and the worker has rescanned it: name the maps that are new.
