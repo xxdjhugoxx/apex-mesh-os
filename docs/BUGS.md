@@ -117,6 +117,22 @@ Status words:
 - **Fix:** the page says "SD card". The folder itself keeps its name: renaming it would move the owner's data,
   not something for a stability release.
 
+### B20. Crash: typing an emoji after its text field was closed — fixed
+- **Found by:** the robot (monkey, no SD card): AddressSanitizer use-after-free in `accentBoxMaybeShow`.
+- **Cause:** the keyboard still pointed at a text field whose screen had been closed; the emoji picker typed into
+  another field and the accent popup read the deleted one.
+- **Fix:** the accent popup checks that the keyboard's field still exists, and lets go of it if not.
+- **On the device:** the same pattern would read freed memory: a random crash while typing.
+
+### B21. Crash inside LVGL corner drawing (once, simulator) — open, not reproduced
+- **Found by:** the robot (monkey, upgrade from 0.4.7), once in 30 minutes: SEGV in `lv_draw_mask_free_param`
+  while drawing a rounded border (called from the wallpaper draw hook `auroraDrawRect`).
+- **Tried:** the same condition 4 x 10 minutes on the next build: no crash.
+- **Changed:** `auroraFill` now gives its corner-cache entry back when LVGL has no free mask slot (that path
+  leaked a cache entry; it cannot by itself explain the crash).
+- **Next:** the release gate runs every condition again; any repeat gives a new stack to work from. On the
+  device the hang watchdog / crash report would catch it (Diagnostics > Export crash report).
+
 ## Older field reports, fixed but not yet confirmed on the T-Deck
 
 | # | Report | Fixed in | Check |

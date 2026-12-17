@@ -124,8 +124,18 @@ static void scanText(lv_obj_t* o, int depth = 0) {
   if (t && t[0]) {
     std::string s(t);
     const bool credit = icontains(s, "gpl") || icontains(s, "based on") || icontains(s, "license");
-    if (!credit && (icontains(s, "wadamesh") || icontains(s, "kaj ") || icontains(s, "kaj t-deck") || icontains(s, "meshcomod")))
-      report("text", s.substr(0, 80));
+    if (!credit) {
+      static const char* kUp[] = {"wadamesh", "kaj ", "kaj t-deck", "meshcomod"};
+      for (const char* w : kUp) {
+        if (!icontains(s, w)) continue;
+        std::string low = s; for (auto& c : low) c = (char)tolower((unsigned char)c);
+        const size_t at = low.find(w), from = at > 30 ? at - 30 : 0;
+        std::string ctx = s.substr(from, 70);
+        for (auto& c : ctx) if (c == '\n') c = '|';
+        report("text", std::string(w) + " in: " + ctx);
+        break;
+      }
+    }
     if (s.find("192.168.") != std::string::npos && s.find("192.168.x.x") == std::string::npos) report("lan", s.substr(0, 80));
     if (s.find("0.000000, 0.000000") != std::string::npos || s.find("0.0000, 0.0000") != std::string::npos) report("zero-position", s.substr(0, 80));
     // Text cut off: a wrapped label taller than a parent that does not scroll.

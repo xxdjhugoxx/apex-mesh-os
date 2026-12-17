@@ -1778,7 +1778,7 @@ static void apexBuildStorageSettings() {
   setActionRow(ct, UI_ICON_X, "Format card", nullptr, apexFormatCardCb, nullptr, SET_DANGER, false);
   lv_obj_t* c2 = setCard("What the card holds");
   setNote(c2, "Offline maps: /MAPS/<region>/<region>.pmtiles, one file per region.\n"
-              "Message history and data: /meshcomod (Settings > Chats > Storage).\n"
+              "Message history and data: the T-Deck's own data folder (Settings > Chats > Storage).\n"
               "Best card: SanDisk Ultra or Industrial, 16 or 32 GB, FAT32, one volume.");
   setActionRow(c2, UI_ICON_MAP, "Offline maps", nullptr, apexOpenMaps4Cb);
 }

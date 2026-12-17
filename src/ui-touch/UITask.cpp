@@ -12715,7 +12715,9 @@ static void accentBoxMaybeShow() {
   if (!s_accent_popups) return;             // user turned accent popups off in settings
   if (!g_lv.keyboard) return;
   lv_obj_t* ta = lv_keyboard_get_textarea(g_lv.keyboard);
-  if (!ta) return;
+  // APEX 0.4.8 (robot: use-after-free): the keyboard can still point at a field that was deleted
+  // (its screen closed while the emoji picker typed into another field). Never read it then.
+  if (!ta || !lv_obj_is_valid(ta)) { if (ta) lv_keyboard_set_textarea(g_lv.keyboard, nullptr); return; }
   const char* last = lastUtf8Start(lv_textarea_get_text(ta));
   if (!last || last[1]) return;             // last char must be a single ASCII byte
   const AccentSet* set = accentSetFor(last[0]);
@@ -19792,7 +19794,7 @@ static void sysInfoTextRest(char* buf, size_t cap) {
     p += snprintf(buf + p, cap - p, "\n");
   }
   p += snprintf(buf + p, cap - p,
-                "Build\n  %s\n  %s\n  on meshcomod %s (MeshCore)\n  " APEX_PRODUCT_UPPER "\n",
+                "Build\n  %s\n  %s\n  on MeshCore core %s\n  " APEX_PRODUCT_UPPER "\n",   /* APEX 0.4.8: no upstream name (B19) */
                 FIRMWARE_VERSION, FIRMWARE_BUILD_DATE, FIRMWARE_CORE_VERSION);
 #if APEX_EXTRAS
   p += snprintf(buf + p, cap - p, "  version %s\n", APEX_VERSION);
@@ -58165,6 +58167,8 @@ static bool auroraFill(lv_draw_ctx_t* ctx, const lv_draw_rect_dsc_t* dsc, const 
   if (rr > 0) {
     lv_draw_mask_radius_init(&mp, coords, (lv_coord_t)rr, false);
     mid = lv_draw_mask_add(&mp, nullptr);
+    // APEX 0.4.8: all mask slots taken: give the corner cache entry back and let LVGL draw it.
+    if (mid == LV_MASK_ID_INV) { lv_draw_mask_free_param(&mp); return false; }
   }
   const bool masked = lv_draw_mask_is_any(&clip);
   lv_disp_t* disp = _lv_refr_get_disp_refreshing();
