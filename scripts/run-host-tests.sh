@@ -44,6 +44,7 @@ extra_flags() {
     test_apex_v045) echo "-I src/ui-touch" ;;   # APEX 0.4.5
     test_apex_v046) echo "-I src/ui-touch" ;;   # APEX 0.4.6
     test_apex_v048) echo "-I src/ui-touch" ;;   # APEX 0.4.8
+    test_apex_catalog_size) echo "-I src/ui-touch" ;;   # APEX 0.4.8 (B22)
     test_apex_gnss|test_apex_channels) echo "-I src/ui-touch" ;;   # APEX 0.4.7
     test_apex_v04) echo "-I src/ui-touch -I web/third_party/miniz src/ui-touch/PmTiles.cpp web/third_party/miniz/miniz_tinfl.c" ;;   # APEX 0.4
     # The firmware's own FatFs (exFAT on) under the archive reader, compiled as C.

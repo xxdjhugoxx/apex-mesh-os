@@ -133,6 +133,42 @@ Status words:
 - **Next:** the release gate runs every condition again; any repeat gives a new stack to work from. On the
   device the hang watchdog / crash report would catch it (Diagnostics > Export crash report).
 
+### B22. Offline maps stays on "Asking the map server..." forever (0.4.7, Wi-Fi working) — fixed
+- **Reported:** Hugo, 0.4.7 on a phone hotspot. The level rows show, the list never comes. (Reported as "B20";
+  B20 was already taken.)
+- **Checked:**
+  - The server: `curl -sI http://maps.apexhq.cloud/catalog.txt` is 200 over plain HTTP, no redirect.
+  - The catalog: 27.7 KB, 142 regions + 142 `#sha256` lines since the all-states / counties / cities publish.
+- **Causes (code):**
+  1. One map worker does both downloads and catalog fetches. While a region downloads (hundreds of MB, an
+     hour on a hotspot) a catalog request waits for the whole download. The screen had no deadline, so it
+     said "Asking the map server..." until then.
+  2. If the worker task could not start (low internal RAM with Wi-Fi on), the request was never answered,
+     with the same message forever.
+  3. The firmware kept at most 128 regions. With today's catalog, 0.4.7 silently loses 13 states
+     (Pennsylvania to Wyoming) and the USA overview.
+  4. The catalog was read one byte per call (~28 000 calls), slow on a weak link (capped at 15 s, then partial).
+- **Fixes:**
+  - A catalog request is answered between download chunks, with its own connection.
+  - The screen stops waiting after 30 s and says why: Wi-Fi off, no answer, HTTP error, or low memory.
+    "Check server" tries again.
+  - The worker failing to start is reported at once.
+  - Block reads into a line reader (no whole-file buffer); the wizard shows the KB received.
+  - Room for 512 regions (PSRAM). Regions over the limit are counted and shown, never dropped silently.
+  - The setup list shows at most 80 rows (around me, then states); every area stays in Map > Download maps,
+    by level.
+  - `#sha256` lines are skipped as before.
+- **Tests:**
+  - `test_apex_catalog_size`: today's catalog in 7 block sizes, CRLF, a junk line, a 3x catalog (426
+    regions), and over the limit.
+  - Robot conditions catalog-live and catalog-3x (State and County lists open with all rows).
+  - `tools/release.sh` stops if the live catalog has more regions than the firmware limit, or if
+    catalog.txt is not 200 over plain HTTP.
+  - `tools/publish-maps.sh` refuses to publish more regions than the limit.
+- **0.4.7 devices:** the server cannot fix the wait (it is in the firmware). Only updating to 0.4.8 fixes it.
+  Turning Wi-Fi off and on or restarting does not help while a download is queued: pause the download first,
+  then Check server.
+
 ## Older field reports, fixed but not yet confirmed on the T-Deck
 
 | # | Report | Fixed in | Check |

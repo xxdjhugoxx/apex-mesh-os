@@ -88,6 +88,40 @@ inline bool parseRegion(const char* line, Region& r) {
   return true;
 }
 
+// 0.4.8: the catalog read as it arrives, in any block size, with no whole-file buffer.
+// 0.4.7 kept at most 128 regions; the live catalog grew to 142 (all states, Florida counties and
+// cities) plus a "#sha256|id|hash" line each. Lines starting with '#' are skipped, CR is ignored,
+// a line longer than the buffer is dropped (counted in `bad`), and regions past `cap` are counted
+// (`dropped`) so the screen can say so instead of silently losing them.
+struct CatalogReader {
+  Region* out = nullptr;
+  int cap = 0, n = 0, dropped = 0, bad = 0;
+  uint32_t bytes = 0;
+  char line[256];
+  size_t ll = 0;
+  bool too_long = false;
+  void begin(Region* o, int c) { out = o; cap = c; n = dropped = bad = 0; bytes = 0; ll = 0; too_long = false; }
+  void endLine() {
+    if (too_long) { ++bad; }
+    else if (ll && line[0] != '#') {
+      line[ll] = 0;
+      if (n < cap) { if (parseRegion(line, out[n])) ++n; else ++bad; }
+      else { Region tmp; if (parseRegion(line, tmp)) ++dropped; else ++bad; }
+    }
+    ll = 0; too_long = false;
+  }
+  void feed(const char* p, size_t len) {
+    bytes += (uint32_t)len;
+    for (size_t i = 0; i < len; ++i) {
+      const char c = p[i];
+      if (c == '\n') { endLine(); continue; }
+      if (c == '\r') continue;
+      if (ll + 1 < sizeof line) line[ll++] = c; else too_long = true;
+    }
+  }
+  void finish() { if (ll || too_long) endLine(); }
+};
+
 inline void formatRegion(const Region& r, char* out, size_t cap) {
   static const char* lv[] = {"city", "county", "state", "country", "other"};
   snprintf(out, cap, "%s|%s|%s|%.3f,%.3f,%.3f,%.3f|%u|%u|%lu|%llu|%s", r.id, lv[r.level > 4 ? 4 : r.level], r.name,

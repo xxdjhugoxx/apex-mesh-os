@@ -35,7 +35,9 @@
 
 bool apexSdVolumeInfo(uint8_t drive, uint32_t* cluster_bytes, uint8_t* fs_type, uint64_t* free_bytes);   // ApexSdInfo.cpp
 
-static constexpr int kAxQMax = 8, kAxCatMax = 128, kAxInstMax = 16;
+#include "../ApexCatalogLimits.h"
+// 0.4.8 (B22): 512 regions (0.4.7: 128; the live catalog has 142). test_apex_catalog_size.
+static constexpr int kAxQMax = 8, kAxCatMax = apex::kCatalogMax, kAxInstMax = 16;
 
 // ======================================================================
 // 0.4 prefs (namespace "apex")
@@ -233,6 +235,8 @@ static apex::Region* s_ax_cat = nullptr;     // PSRAM, kAxCatMax
 static volatile int s_ax_cat_n = 0;
 static volatile int s_ax_cat_err = 0;        // 0 ok, HTTP code, or <0
 static volatile bool s_ax_cat_done = false;
+static volatile uint32_t s_ax_cat_bytes = 0;  // 0.4.8: received so far (the screen shows it)
+static volatile int s_ax_cat_dropped = 0;     // 0.4.8: regions past kAxCatMax (said on screen, never silent)
 
 enum : uint8_t { AXD_IDLE, AXD_WAIT_WIFI, AXD_RUN };
 struct ApexDl {
@@ -292,26 +296,39 @@ static void apexFetchCatalog1(HTTPClient& http, WiFiClient& cl) {
   http.setUserAgent(APEX_HTTP_UA);
   const int code = http.GET();
   if (code != 200) { http.end(); s_ax_cat_err = code ? code : -1; return; }
+  // 0.4.8 (B22): read in blocks (0.4.7 read one byte per call: ~28 000 calls for today's catalog)
+  // into a line reader; nothing but one line is kept. 20 s in all, then what arrived is used.
   WiFiClient* st = http.getStreamPtr();
-  int n = 0;
-  char line[256];
-  size_t ll = 0;
+  static apex::CatalogReader rd;   // static: the worker's stack is small
+  static char blk[1024];
+  rd.begin(s_ax_cat, kAxCatMax);
+  s_ax_cat_bytes = 0;
+  const int total = http.getSize();   // -1 when the server does not say
   const uint32_t t0 = millis();
-  while (st && millis() - t0 < 15000) {
-    const int c = st->read();
-    if (c < 0) { if (!http.connected() && !st->available()) break; vTaskDelay(pdMS_TO_TICKS(2)); continue; }
-    if (c == '\n') {
-      line[ll] = 0;
-      if (n < kAxCatMax && line[0] != '#' && apex::parseRegion(line, s_ax_cat[n])) ++n;
-      ll = 0;
-    } else if (ll + 1 < sizeof line) {
-      line[ll++] = (char)c;
+  uint32_t last = millis();
+  bool timed_out = false;
+  while (st) {
+    if (millis() - t0 > 20000 || millis() - last > 8000) { timed_out = true; break; }
+    const int a = st->available();
+    if (a <= 0) {
+      if (!http.connected()) break;
+      if (total > 0 && (int)rd.bytes >= total) break;
+      vTaskDelay(pdMS_TO_TICKS(5));
+      continue;
     }
+    const int got = st->read((uint8_t*)blk, (size_t)(a < (int)sizeof blk ? a : (int)sizeof blk));
+    if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+    rd.feed(blk, (size_t)got);
+    s_ax_cat_bytes = rd.bytes;
+    last = millis();
   }
-  if (ll && n < kAxCatMax) { line[ll] = 0; if (apex::parseRegion(line, s_ax_cat[n])) ++n; }
+  rd.finish();
   http.end();
-  s_ax_cat_n = n;
-  s_ax_cat_err = n ? 0 : -3;
+  s_ax_cat_n = rd.n;
+  s_ax_cat_dropped = rd.dropped;
+  s_ax_cat_err = rd.n ? 0 : (timed_out ? -5 : -3);
+  Serial.printf("[apex-maps] catalog: %d regions (%d over the limit, %d bad lines), %lu bytes%s\n", rd.n, rd.dropped,
+                rd.bad, (unsigned long)rd.bytes, timed_out ? ", timed out" : "");
 }
 
 // The configured server first; if it does not answer and the build has a fallback, that one (and the downloads
@@ -324,6 +341,21 @@ static void apexFetchCatalog(HTTPClient& http, WiFiClient& cl) {
     apexFetchCatalog1(http, cl);
     if (s_ax_cat_err) s_ax_use_fb = false;
   }
+}
+
+// 0.4.8 (B22): a catalog request is answered within seconds even while a region downloads (the
+// download used to hold the worker for the whole file: "Asking the map server..." for an hour).
+// Its own HTTP client, so the download's connection is untouched.
+static void apexCatalogService() {
+  if (!s_dl.req_cat) return;
+  s_dl.req_cat = false;
+  static HTTPClient* h = nullptr;
+  static WiFiClient* c = nullptr;
+  if (!h) h = new HTTPClient();
+  if (!c) c = new WiFiClient();
+  if (WiFi.status() == WL_CONNECTED) apexFetchCatalog(*h, *c);
+  else s_ax_cat_err = -4;
+  s_ax_cat_done = true;
 }
 
 // ---- 0.4.3: card writes (the map download and "Test card write" share this path) ----
@@ -760,6 +792,7 @@ static void apexDlRun(HTTPClient& http, WiFiClient& cl) {
       }
     } else
     while (have < r.bytes && !s_dl.stop) {
+      apexCatalogService();   // 0.4.8 (B22): the picker asked for the catalog in the middle of a download
       if (WiFi.status() != WL_CONNECTED) { snprintf(s_dl.msg, sizeof s_dl.msg, "Wi-Fi lost, will resume"); break; }
       if (!mapSdStorageMounted()) { snprintf(s_dl.msg, sizeof s_dl.msg, "SD card removed, will resume"); break; }
       const int a = st ? st->available() : 0;
@@ -1011,12 +1044,7 @@ static void apexWorker4Fn(void*) {
     if (s_dl.req_del) { s_dl.req_del = false; apexDeleteRegion(s_dl.del_id); s_dl.req_stat = true; }
     if (s_dl.req_stat) { s_dl.req_stat = false; apexSdStat4Worker(); }
     if (s_dl.req_test) { s_dl.req_test = false; s_ax_sd_busy = true; if (s_ax_test_speed) apexSpeedTestRun(); else apexCardTestRun(); s_ax_sd_busy = false; }
-    if (s_dl.req_cat) {
-      s_dl.req_cat = false;
-      if (WiFi.status() == WL_CONNECTED) apexFetchCatalog(http, cl);
-      else s_ax_cat_err = -4;
-      s_ax_cat_done = true;
-    }
+    apexCatalogService();   // 0.4.8: also answered between download chunks
     apexChDirWorker(http, cl);   // 0.4.7: channel lists for the installed states
     if (s_dl.req_dl) {
       s_dl.req_dl = false;
@@ -1793,6 +1821,7 @@ static lv_obj_t* s_ax4_pwd_ta = nullptr;
 static lv_obj_t* s_ax4_picker = nullptr;
 static int s_ax4_pick_level = -1;            // -1 = around me
 static bool s_ax4_cat_wait = false;
+static uint32_t s_ax4_cat_t0 = 0;   // 0.4.8: when we asked (the wait ends after 30 s, with a message)
 static int s_ax4_pending = -1;               // catalog index awaiting confirm
 static uint32_t s_ax4_page_gen = 0;
 
@@ -1875,10 +1904,17 @@ static void apexCatalogRequest() {
   if (!s_cfg_apex.map_srv[0]) { if (g_lv.task) g_lv.task->showAlert("Set the map server first", 1800); return; }
   if (WiFi.status() != WL_CONNECTED) { if (g_lv.task) g_lv.task->showAlert("Connect to Wi-Fi first", 1800); return; }
   if (!s_ax_cat) s_ax_cat = (apex::Region*)psAlloc(sizeof(apex::Region) * kAxCatMax);
+  if (!s_ax_cat) { if (g_lv.task) g_lv.task->showAlert("Not enough memory for the map list: restart the T-Deck", 2500); return; }
   s_ax_cat_done = false;
+  s_ax_cat_bytes = 0;
   s_dl.req_cat = true;
   s_ax4_cat_wait = true;
-  apexWorker4Kick();
+  s_ax4_cat_t0 = millis();
+  if (!apexWorker4Kick()) {   // 0.4.8: the worker could not start (low memory): say so now, not never
+    s_dl.req_cat = false;
+    s_ax_cat_err = -6;
+    s_ax_cat_done = true;
+  }
   if (g_lv.task) g_lv.task->showAlert("Asking the map server...", 1200);
 #endif
 }
@@ -2042,7 +2078,14 @@ static void apexPickerOpen(int level) {
     lv_obj_set_style_text_font(h, &g_font_12, LV_PART_MAIN);
     lv_obj_set_style_text_color(h, lv_color_hex(COLOR_SUB), LV_PART_MAIN);
   }
-  int idx[kAxCatMax];
+  // 0.4.8: kAxCatMax is 512 now: the index lives in PSRAM (not the small UI stack, not internal RAM).
+  static int* idx = nullptr;
+  if (!idx) idx = (int*)psAlloc(sizeof(int) * kAxCatMax);
+  if (!idx) {   // the page (with its Back) stays, and says why it is empty
+    lv_obj_t* l = lv_label_create(list);
+    lv_label_set_text(l, "Not enough memory for the list. Restart the T-Deck, then try again.");
+    return;
+  }
   int k = 0;
   bool no_pos = false;
   if (level < 0) {
@@ -2556,20 +2599,37 @@ static void apexWzMapsStep(lv_coord_t sw, lv_coord_t btn_y) {
   lv_obj_set_pos(info, 12, y);
   char ib[96];
   if (!s_sd4.present) snprintf(ib, sizeof ib, "No SD card: put one in, or tap Later.");
-  else if (s_ax4_cat_wait && !s_ax_cat_done) snprintf(ib, sizeof ib, "Asking the map server...");
-  else if (!s_ax_cat_n) snprintf(ib, sizeof ib, s_cfg_apex.map_srv[0] ? "The map server did not answer. Later works too." : "No map server set: Settings > APEX > Offline maps.");
+  else if (s_ax4_cat_wait && !s_ax_cat_done) {
+    if (s_ax_cat_bytes) snprintf(ib, sizeof ib, "Asking the map server... %lu KB", (unsigned long)(s_ax_cat_bytes / 1024));
+    else snprintf(ib, sizeof ib, "Asking the map server...");
+  }
+  else if (!s_ax_cat_n) snprintf(ib, sizeof ib, s_cfg_apex.map_srv[0] ? "The map server did not answer. Tap Back, then Next to try again, or Later." : "No map server set: Settings > APEX > Offline maps.");
   else snprintf(ib, sizeof ib, "Free on the card: %s. Larger areas take longer.", fre);
   lv_label_set_text(info, ib);
   s_ax_wz_list = apexWzList(y + 18, btn_y - (y + 18) - 6);
   double la = s_map_center_lat, lo = s_map_center_lon;
   if (g_lv.task && g_lv.task->getGpsFix()) { la = g_lv.task->getNodeLat(); lo = g_lv.task->getNodeLon(); }
-  int idx[kAxCatMax];
-  int k = (la || lo) ? apex::aroundMe(s_ax_cat, s_ax_cat_n, la, lo, idx, kAxCatMax) : 0;
-  bool shown[kAxCatMax] = {};
-  for (int c = 0; c < k; ++c) shown[idx[c]] = true;
-  for (int lv = apex::kLevelCity; lv <= apex::kLevelCountry; ++lv)   // then everything else by level
-    for (int i = 0; i < s_ax_cat_n && k < kAxCatMax; ++i)
-      if (!shown[i] && s_ax_cat[i].level == lv) { idx[k++] = i; shown[i] = true; }
+  // 0.4.8: kAxCatMax is 512 now: both lists in PSRAM (not the small UI stack, not internal RAM).
+  static int* idx = nullptr;
+  static bool* shown = nullptr;
+  if (!idx) idx = (int*)psAlloc(sizeof(int) * kAxCatMax);
+  if (!shown) shown = (bool*)psAlloc(sizeof(bool) * kAxCatMax);
+  // (no memory for the lists: no rows, but the buttons below are still built: never a dead end)
+  // 0.4.8: at most kWzRows rows (the full catalog is 142+ areas: hundreds of objects for one step).
+  // Around me first, then states (the usual first download), the country, cities, counties.
+  // Every area is still in Map > Download maps, by level.
+  static const int kWzRows = 80;
+  int k = 0;
+  if (idx && shown) {
+    k = (la || lo) ? apex::aroundMe(s_ax_cat, s_ax_cat_n, la, lo, idx, kAxCatMax) : 0;
+    if (k > kWzRows) k = kWzRows;
+    memset(shown, 0, sizeof(bool) * kAxCatMax);
+    for (int c = 0; c < k; ++c) shown[idx[c]] = true;
+    static const int kOrder[] = {apex::kLevelState, apex::kLevelCountry, apex::kLevelCity, apex::kLevelCounty};
+    for (int lv : kOrder)
+      for (int i = 0; i < s_ax_cat_n && k < kWzRows; ++i)
+        if (!shown[i] && s_ax_cat[i].level == lv) { idx[k++] = i; shown[i] = true; }
+  }
   for (int c = 0; c < k; ++c) {
     const apex::Region& r = s_ax_cat[idx[c]];
     const uint64_t need = apex::regionOnCard(r.bytes, s_sd4.cluster);
@@ -2617,6 +2677,18 @@ static void apexSim4Seed() {
   };
   int n = 0;
   for (const char* l : cat) if (apex::parseRegion(l, s_ax_cat[n])) ++n;
+  // 0.4.8 (B22): APEX_SIM_CATALOG=<file>: the real catalog.txt through the same block reader as the
+  // device (test/fixtures/apex/catalog-2026-12-17.txt, or a bigger synthetic one).
+  if (const char* cf = getenv("APEX_SIM_CATALOG")) {
+    if (FILE* f = fopen(cf, "rb")) {
+      apex::CatalogReader rd; rd.begin(s_ax_cat, kAxCatMax);
+      char b[700]; size_t got;
+      while ((got = fread(b, 1, sizeof b, f)) > 0) rd.feed(b, got);
+      fclose(f); rd.finish();
+      n = rd.n; s_ax_cat_dropped = rd.dropped;
+      printf("[apex-maps] sim catalog %s: %d regions, %d over the limit, %d bad\n", cf, rd.n, rd.dropped, rd.bad);
+    }
+  }
   s_ax_cat_n = n;
   s_ax_cat_done = true;
   apex::parseRegion(cat[6], s_ax_inst[0]); s_ax_inst_size[0] = 173746089ull;
@@ -2720,6 +2792,7 @@ static void apexSim4Tick() {
   else if (!strcmp(pg, "sdlog")) {
     closeAppDrawer(); openSettingsCategory(CAT_APEX_STORAGE); apexSdLogOpen();
   }
+  else if (!strncmp(pg, "picker-", 7)) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); apexPickerOpen(atoi(pg + 7)); }   // 0.4.8: picker-0..3 = a level
   else if (!strcmp(pg, "picker")) { closeAppDrawer(); openSettingsCategory(CAT_APEX_MAPS); s_map_center_lat = 26.12; s_map_center_lon = -80.14; apexPickerOpen(-1); }
   else if (!strcmp(pg, "clock")) { closeAppDrawer(); openSettingsCategory(CAT_CLOCK); }
 #if CAP_SCREENSAVER
@@ -2797,11 +2870,29 @@ static void apexV04Tick() {
     apexMapsPageRebuild();
   }
   // The catalog arrived while a level was asked for: open it (or refresh the wizard).
+  // 0.4.8 (B22): never wait forever. 30 s without an answer: stop waiting and say what to do.
+  if (s_ax4_cat_wait && !s_ax_cat_done && millis() - s_ax4_cat_t0 > 30000) {
+    s_ax_cat_err = -5;
+    s_ax_cat_done = true;   // (a late answer still fills the list; the next request starts clean)
+  }
   if (s_ax4_cat_wait && s_ax_cat_done) {
     s_ax4_cat_wait = false;
+    if (s_ax_cat_dropped && g_lv.task) {
+      char m[96]; snprintf(m, sizeof m, "The server lists %d more areas than this T-Deck can show", (int)s_ax_cat_dropped);
+      g_lv.task->showAlert(m, 2500);
+    }
     if (s_setup_root && s_setup_step == 4) setupShowStep(4);
     else if (s_ax4_pick_level >= -1 && s_ax_cat_n && s_ax4_srv_ta && lv_obj_is_valid(s_ax4_srv_ta)) apexPickerOpen(s_ax4_pick_level);
-    else if (!s_ax_cat_n && g_lv.task) g_lv.task->showAlert("The map server did not answer", 1800);
+    else if (!s_ax_cat_n && g_lv.task) {
+      // 0.4.8: say why, and how to try again (the page's "Check server" row / the wizard's Next)
+      char m[120];
+      const int e = s_ax_cat_err;
+      snprintf(m, sizeof m, "%s Tap Check server to try again.",
+               e == -4 ? "Wi-Fi is not connected." : e == -5 ? "The map server did not answer in 30 s." :
+               e == -6 ? "Not enough memory to ask the map server: restart the T-Deck." :
+               e > 0 ? "The map server said no (HTTP error)." : "The map server did not answer.");
+      showConfirm(m, "OK", nullptr);
+    }
     apexMapsPageRebuild();
   }
   // The wizard's Wi-Fi line follows the connection.

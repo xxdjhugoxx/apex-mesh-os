@@ -29,14 +29,20 @@ sdflorida:APEX_SIM_SD=florida APEX_SIM_LISTING=1
 nogps:APEX_SIM_GPS=off
 gpsfix:$GPS
 sleepwake:APEX_ROBOT_SLEEP=1
-nosd-nowifi-gps:APEX_SIM_SD=none WADA_NET=0 $GPS"
+nosd-nowifi-gps:APEX_SIM_SD=none WADA_NET=0 $GPS
+catalog-live:APEX_SIM_CATALOG=$ROOT/test/fixtures/apex/catalog-2026-12-17.txt APEX_SIM_SD=florida APEX_SIM_LISTING=1
+catalog-3x:APEX_SIM_CATALOG=$OUT/catalog-3x.txt APEX_SIM_SD=florida APEX_SIM_LISTING=1"
+# 0.4.8 (B22): the catalog three times its 2026-12-17 size (unique ids), for headroom.
+awk '/^#/ {next} {print "x0" $0; print "x1" $0; print "x2" $0}' "$ROOT/test/fixtures/apex/catalog-2026-12-17.txt" > "$OUT/catalog-3x.txt"
 for d in "$ROOT"/scripts/apex/robot-data/*/; do   # data dirs saved by older releases (upgrade test)
   [ -d "$d" ] && CONDS="$CONDS
 upgrade-$(basename "$d"):@$d"
 done
 run_one() {   # cond mode seconds env...
   local cond="$1" mode="$2" sec="$3"; shift 3
-  local data="${OUT:?}/data-${cond:?}-${mode:?}"; rm -rf -- "${data:?}"; mkdir -p -- "$data"
+  local data="${OUT:?}/data-${cond:?}-${mode:?}"
+  case "$data" in "$OUT"/data-?*) ;; *) echo "refusing to clear $data"; return 1;; esac
+  rm -rf -- "${data:?}"; mkdir -p -- "$data"
   local envs="$*"
   # upgrade data: the owner's node name from the older version is user data, not our text
   if [[ "$envs" == @* ]]; then cp -a -- "${envs#@}." "$data/"; envs="APEX_ROBOT_OWN_NAME=Kaj"; fi
