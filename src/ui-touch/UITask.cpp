@@ -42014,6 +42014,9 @@ static void pmTilesScan() {
   if (!s_pmtiles_problems)
     s_pmtiles_problems = (PmTilesProblem*)psAlloc(sizeof(PmTilesProblem) * kPmTilesProblemsMax);
   if (!s_pmtiles || !s_pmtiles_problems) return;
+#if APEX_EXTRAS
+  if (apexBootSafeMode() || s_ax_skip_sd) return;   // 0.4.8.1: safe mode / "Skip the SD card this time": no map scan
+#endif
   fs::FS* const fs = mapSdStorage();
   // Both spellings, upper first (see the /MAPS note in loadTileJpeg). Whichever
   // opens first is the directory; walking the other would list it again.
