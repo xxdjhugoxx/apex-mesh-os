@@ -124,14 +124,23 @@ Status words:
 - **Fix:** the accent popup checks that the keyboard's field still exists, and lets go of it if not.
 - **On the device:** the same pattern would read freed memory: a random crash while typing.
 
-### B21. Crash inside LVGL corner drawing (once, simulator) — open, not reproduced
-- **Found by:** the robot (monkey, upgrade from 0.4.7), once in 30 minutes: SEGV in `lv_draw_mask_free_param`
-  while drawing a rounded border (called from the wallpaper draw hook `auroraDrawRect`).
-- **Tried:** the same condition 4 x 10 minutes on the next build: no crash.
-- **Changed:** `auroraFill` now gives its corner-cache entry back when LVGL has no free mask slot (that path
-  leaked a cache entry; it cannot by itself explain the crash).
-- **Next:** the release gate runs every condition again; any repeat gives a new stack to work from. On the
-  device the hang watchdog / crash report would catch it (Diagnostics > Export crash report).
+### B21. Crash inside LVGL border drawing (simulator, twice) — fixed
+- **Found by:** the robot (monkey, upgrade from 0.4.7), twice in 30-minute runs (robot-full3, then the
+  re-run after B22): SEGV in `lv_draw_mask_free_param` from `draw_border_generic` (line 1363), drawing an
+  outline (called through the wallpaper draw hook `auroraDrawRect`).
+- **Cause (LVGL 8.3 bug, also in the device build):** `draw_border_generic()` creates the outer radius mask
+  only when the outer radius is above 0, but its normal path ends by freeing `mask_rout_param` without
+  checking. With a square outer edge that struct is uninitialised stack. If the leftover bytes look like a
+  radius mask, LVGL follows a garbage pointer. That is why it was rare and did not repeat on demand: it
+  depends on what an earlier call left on the stack. On the T-Deck it would be a crash (LoadProhibited) and
+  a restart.
+- **Fix:** `scripts/build/patch_lvgl_border_mask.py` adds the same `mask_rout_id != LV_MASK_ID_INV` check
+  that the function's other path already has. It runs on the apex_tdeck build (pre-script, fail-closed
+  if LVGL changes) and on the simulator's LVGL (`web/fetch-deps.sh`). Self-test:
+  `python3 scripts/build/patch_lvgl_border_mask.py --self-test`.
+- **Also changed:** `auroraFill` gives its corner-cache entry back when LVGL has no free mask slot (a small
+  leak found while looking; not the cause).
+- **Test:** upgrade-v0.4.7 again for 30 minutes (walk + monkey), then the full robot gate.
 
 ### B22. Offline maps stays on "Asking the map server..." forever (0.4.7, Wi-Fi working) — fixed
 - **Reported:** Hugo, 0.4.7 on a phone hotspot. The level rows show, the list never comes. (Reported as "B20";
