@@ -19600,7 +19600,7 @@ static void sysInfoTextLive(char* buf, size_t cap) {
       snprintf(stat, sizeof stat, "none this session");
     p += snprintf(buf + p, cap - p,
                   "Chat store\n  %s   %d seg / %u KB%s\n  in memory %d of %d, keep %u per chat\n  last save: %s\n\n",
-                  uiDataFsIsSdCard() ? "SD /meshcomod" : "Internal flash",
+                  uiDataFsIsSdCard() ? "SD card" : "Internal flash"   /* APEX 0.4.8: no upstream folder name on screen */,
                   s_seg_count, (unsigned)(s_seg_total_bytes / 1024u),
                   s_seg_store_ready ? "" : "  (migration pending!)",
                   g_lv.task ? g_lv.task->uiMsgCount() : 0, g_lv.task ? g_lv.task->uiMsgCap() : 0,

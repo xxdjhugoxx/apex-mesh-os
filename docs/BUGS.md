@@ -112,6 +112,11 @@ Status words:
 - **Test:** the simulator, before and after: rows match the clock after the zone is set in the same run.
 - **Device check:** O.3.
 
+### B19. "SD /meshcomod" (an upstream name) on Settings > Diagnostics > System Information — fixed
+- **Found by:** the robot (monkey, Wi-Fi condition).
+- **Fix:** the page says "SD card". The folder itself keeps its name: renaming it would move the owner's data,
+  not something for a stability release.
+
 ## Older field reports, fixed but not yet confirmed on the T-Deck
 
 | # | Report | Fixed in | Check |
