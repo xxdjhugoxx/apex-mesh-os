@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Arduino / ESP-IDF runtime pieces for the host: clocks, randomness, Serial, ESP, esp_timer.
+#if !defined(__EMSCRIPTEN__)
+#include <execinfo.h>
+#endif
 #include <Arduino.h>
 #include <esp_timer.h>
 #include <esp_system.h>
@@ -119,6 +122,13 @@ void EspClass::restart() { esp_restart(); }
 extern "C" void esp_restart(void) {
   printf("[sim] restart\n");   // APEX 0.4.8: the robot relaunches on the same data (a reboot, not an end)
   fflush(stdout);
+#if !defined(__EMSCRIPTEN__)
+  {   // who asked for it (robot logs: tell an intended restart from a surprise one)
+    void* bt[12];
+    const int n = backtrace(bt, 12);
+    backtrace_symbols_fd(bt, n, 1);
+  }
+#endif
   fflush(stderr);
   if (g_wada_restart_hook) g_wada_restart_hook();
   _exit(0);

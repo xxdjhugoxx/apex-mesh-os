@@ -57,7 +57,7 @@ run_one() {   # cond mode seconds env...
         APEX_ROBOT_SEED="$((seed + round - 1))" APEX_ROBOT_SEC="$left" $envs timeout $((left + 90)) "$BIN" --headless --size 320x240 ) >> "$log" 2>&1
     rc=$?
     [ $rc -ne 0 ] && break
-    if tail -n 5 "$log" | grep -q "^\[sim\] restart"; then restarts=$((restarts + 1)); echo "[robot] relaunch after restart $restarts" >> "$log"; left=$((sec - (SECONDS - t0))); continue; fi
+    if tail -n 20 "$log" | grep -q "^\[sim\] restart"; then restarts=$((restarts + 1)); echo "[robot] relaunch after restart $restarts" >> "$log"; left=$((sec - (SECONDS - t0))); continue; fi
     break
   done
   local res="PASS" why=""
