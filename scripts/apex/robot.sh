@@ -46,7 +46,7 @@ run_one() {   # cond mode seconds env...
   local envs="$*"
   # upgrade data: the owner's node name from the older version is user data, not our text
   if [[ "$envs" == @* ]]; then cp -a -- "${envs#@}." "$data/"; envs="APEX_ROBOT_OWN_NAME=Kaj"; fi
-  local log="$OUT/$cond-$mode.log" seed=$(( $(printf '%s' "$cond$mode" | cksum | cut -d' ' -f1) % 100000 + 1 ))
+  local log="$OUT/$cond-$mode.log" seed=$(( $(printf '%s' "$cond$mode" | cksum | cut -d' ' -f1) % 100000 + 1 + ${APEX_ROBOT_SEED_ADD:-0} ))
   # A restart (the robot tapped Restart / Power off, or the firmware restarted itself) relaunches
   # on the same data until the time is used: a reboot in the middle of things is part of the test.
   : > "$log"
@@ -71,7 +71,12 @@ run_one() {   # cond mode seconds env...
   local fails; fails=$(grep -c "^\[robot\] FAIL" "$log")
   [ "$fails" -gt 0 ] && { res="FAIL"; why="$why; $fails robot FAIL lines"; }
   local warns; warns=$(grep -c "^\[robot\] WARN" "$log")
-  local steps; steps=$(grep -m1 "^\[robot\] DONE" "$log" | sed 's/.*steps=\([0-9]*\).*/\1/')
+  # Steps over every launch (a relaunch starts its count again): the last beat / DONE of each.
+  local steps; steps=$(awk '/^\[robot\] start/{t+=last; last=0} /^\[robot\] beat /{last=$3} /^\[robot\] DONE/{sub(/.*steps=/,""); last=$1+0} END{print t+last+0}' "$log")
+  # 0.4.8: a run that did (almost) nothing is not a pass. Minimum steps per minute of run time.
+  local per_min; [ "$mode" = walk ] && per_min="${APEX_ROBOT_MIN_WALK:-40}" || per_min="${APEX_ROBOT_MIN_MONKEY:-60}"
+  local min_steps=$(( sec * per_min / 60 ))
+  if [ "$res" = PASS ] && [ "${steps:-0}" -lt "$min_steps" ]; then res="FAIL"; why="$why; only ${steps:-0} steps (minimum $min_steps)"; fi
   printf '%-22s %-6s %-4s steps=%-6s restarts=%-3s warns=%-3s seed=%-6s %s\n' "$cond" "$mode" "$res" "${steps:-0}" "$restarts" "$warns" "$seed" "$why" > "$OUT/$cond-$mode.res"
 }
 export -f run_one; export OUT WEB BIN

@@ -174,6 +174,14 @@ Status words:
   - `tools/release.sh` stops if the live catalog has more regions than the firmware limit, or if
     catalog.txt is not 200 over plain HTTP.
   - `tools/publish-maps.sh` refuses to publish more regions than the limit.
+- **Server side, for 0.4.7 (published 2026-12-17):** catalog.txt is now widest first (overview, the 51
+  states + DC, counties, cities; `#sha256` lines last, as before). 0.4.7 keeps the first 128: now the
+  overview + all 51 states + 67 counties + 9 cities (before: 38 states, no overview). Same 285 lines,
+  same bytes. Checked:
+  - the 0.4.7 simulator, through 0.4.7's own read loop: old order 23/67/38/0 kept, new order 9/67/51 + overview;
+  - the installer's parser (also used by Write maps): the same 142 regions and 142 hashes either way.
+  `tools/publish-maps.sh --reorder-catalog` does this without touching the packs. The generator
+  (`map_server.py`) writes this order, and `tools/release.sh` fails if a state comes after line 128.
 - **0.4.7 devices:** the server cannot fix the wait (it is in the firmware). Only updating to 0.4.8 fixes it.
   Turning Wi-Fi off and on or restarting does not help while a download is queued: pause the download first,
   then Check server.

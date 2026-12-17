@@ -13,7 +13,7 @@
 Read-only, no upstream fetching: a tile that is not in a pack is a 404.
   python3 map_server.py --packs ~/apex-maps/packs --regions ~/apex-maps/packs-v4 --port 8097
 """
-import argparse, hashlib, html, io, json, os, re, threading
+import argparse, hashlib, html, io, json, os, re, sys, threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 try:
@@ -26,6 +26,28 @@ ANY_RE = re.compile(r"^/(?:opentopo/)?(\d{1,2})/(\d{1,7})/(\d{1,7})\.(png|jpg)$"
 ZIP_RE = re.compile(r"^/packs/([a-z0-9-]+)-sd-pack\.zip$")
 PMT_RE = re.compile(r"^/packs/([a-z0-9][a-z0-9-]{0,38})\.pmtiles$")
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def catalog_rank(level):
+    """Order of a level in catalog.txt (see Regions.catalog)."""
+    return {"overview": 0, "country": 0, "state": 1, "county": 2, "city": 3}.get(level, 4)
+
+
+def reorder_catalog(text):
+    """The same lines in catalog order: '# ' header lines, regions by catalog_rank then name, then
+    the #sha256 lines in that same region order. Nothing added or removed."""
+    lines = [l for l in text.splitlines() if l.strip()]
+    head = [l for l in lines if l.startswith("#") and not l.startswith("#sha256|")]
+    regs = [l for l in lines if not l.startswith("#")]
+    sums = {l.split("|")[1]: l for l in lines if l.startswith("#sha256|")}
+    regs.sort(key=lambda l: (catalog_rank(l.split("|")[1]), l.split("|")[2]))
+    tail = [sums.pop(l.split("|")[0]) for l in regs if l.split("|")[0] in sums] + sorted(sums.values())
+    return "\n".join(head + regs + tail) + "\n"
+
+
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--reorder":
+    sys.stdout.write(reorder_catalog(open(sys.argv[2], encoding="utf-8").read()))
+    sys.exit(0)
 
 
 class Regions:
@@ -80,7 +102,9 @@ class Regions:
         # installer and newer firmware read them to verify a file.
         lines = ["# APEX Mesh OS regions: id|level|name|w,s,e,n|zmin|zmax|tiles|bytes|built"]
         sums = []
-        for m in self.list():
+        # 0.4.8: overview and states first, then counties, then cities. 0.4.7 keeps only the first 128
+        # regions it reads (and reads at most ~15 s), so the widest areas must come first.
+        for m in sorted(self.list(), key=lambda m: (catalog_rank(m["level"]), m["name"])):
             w, s_, e, n = m["bbox"]
             name = m["name"].replace("|", "/")[:43]
             lines.append("%s|%s|%s|%.3f,%.3f,%.3f,%.3f|%d|%d|%d|%d|%s" % (

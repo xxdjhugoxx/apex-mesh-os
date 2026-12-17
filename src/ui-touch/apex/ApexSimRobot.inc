@@ -4,7 +4,8 @@
 //
 //   APEX_ROBOT=walk     press every visible button / switch / field / tab once per screen (by its
 //                       text), go back (Esc, then the bottom tabs) when a screen is done
-//   APEX_ROBOT=monkey   seeded random taps, holds, drags, keys, Esc, tab switches, sleep/wake
+//   APEX_ROBOT=monkey   seeded random taps, holds, drags, keys, Esc, tab switches, sleep/wake; never
+//                       Restart / Power off / Format / Shut down / Reboot / Factory / Erase / Wipe
 //   APEX_ROBOT_SEED=N   the random seed (a failure replays with the same seed)
 //   APEX_ROBOT_SEC=N    how long (seconds of run time), then "[robot] DONE" and exit(0)
 //   APEX_ROBOT_SLEEP=1  also put the screen to sleep and wake it every ~45 s
@@ -232,8 +233,35 @@ static void stepWalk(std::vector<Cand>& c, const std::string& scr) {
   s_esc_run = 0;
 }
 
+// 0.4.8: the monkey never presses these (a restart / power off / format ends or wipes the run; the
+// walk still presses each once). Matched on the button's caption, any case.
+static bool dangerous(const std::string& sig) {
+  static const char* kNo[] = {"restart", "power off", "format", "shut down", "reboot", "factory", "erase", "wipe"};
+  std::string low = sig; for (auto& ch : low) ch = (char)tolower((unsigned char)ch);
+  for (const char* w : kNo) if (low.find(w) != std::string::npos) return true;
+  return false;
+}
+static std::vector<lv_area_t> s_danger;   // this step's dangerous buttons (monkey)
+static bool inDanger(int x, int y) {
+  for (const lv_area_t& a : s_danger) if (x >= a.x1 - 3 && x <= a.x2 + 3 && y >= a.y1 - 3 && y <= a.y2 + 3) return true;
+  return false;
+}
+static uint32_t s_skipped = 0;
+
 static void stepMonkey(std::vector<Cand>& c) {
-  const uint32_t r = rnd(100);
+  s_danger.clear();
+  for (size_t i = 0; i < c.size();) {
+    if (dangerous(c[i].sig)) { s_danger.push_back(c[i].a); c.erase(c.begin() + (long)i); } else ++i;
+  }
+  if (c.empty()) { webKeyPush(0x1B); return; }   // only dangerous buttons here: back out
+  uint32_t r = rnd(100);
+  // A free tap / press / drag that would land on a dangerous button becomes a tap on a safe one.
+  if (r >= 55 && r < 82 && !s_danger.empty()) {
+    const int x = (int)rnd(320), y = (int)rnd(240);
+    if (inDanger(x, y)) { ++s_skipped; r = 0; }
+    else if (r < 70) { tap(x, y, 60); return; }
+    else if (r < 75) { tap(x, y, 1300); return; }
+  }
   if (r < 55 && !c.empty()) {
     const Cand& k = c[rnd((uint32_t)c.size())];
     s_last_sig = k.sig;
@@ -244,8 +272,10 @@ static void stepMonkey(std::vector<Cand>& c) {
     tap((int)rnd(320), (int)rnd(240), 1300);                  // a long press
   } else if (r < 82) {
     const int x0 = (int)rnd(320), y0 = (int)rnd(240);         // a drag (pan, scroll, swipe)
+    const int x1 = (int)rnd(320), y1 = (int)rnd(240);
+    if (inDanger(x0, y0) || inDanger(x1, y1)) { ++s_skipped; return; }
     webPointer(true, x0, y0); s_pressed = true; s_release_ms = millis() + 300;
-    s_drag_x1 = (int)rnd(320); s_drag_y1 = (int)rnd(240);
+    s_drag_x1 = x1; s_drag_y1 = y1;
   } else if (r < 87) {
     webKeyPush(0x1B);                                         // Esc / back
   } else if (r < 92) {
@@ -253,10 +283,11 @@ static void stepMonkey(std::vector<Cand>& c) {
     tap(kTabX[rnd(5)], 228, 60);                              // a bottom tab
   } else if (r < 96) {
     static const char* kTxt[] = {"hi", "Test 123", "a", "\x0D", "\x08", "x"};
-    for (const char* p = kTxt[rnd(6)]; *p; ++p) webKeyPush((uint8_t)*p);
+    for (const char* p = kTxt[rnd(6)]; *p; ++p) webKeyPush((uint8_t)(*p == 0x0D && !s_danger.empty() ? 0x1B : *p));
   } else {
     static const int kKeys[] = {0xB4, 0xB5, 0xB6, 0xB7, 0x0D, 0x09};
-    webKeyPush(kKeys[rnd(6)]);                                // trackball / keys
+    const int key = kKeys[rnd(6)];
+    webKeyPush(key == 0x0D && !s_danger.empty() ? 0x1B : key);                                // trackball / keys
   }
 }
 
@@ -274,7 +305,7 @@ static void tick() {
     return;
   }
   if ((int32_t)(now - s_end_ms) >= 0) {
-    printf("[robot] DONE steps=%u screens=%u\n", (unsigned)s_steps, (unsigned)s_done.size());
+    printf("[robot] DONE steps=%u screens=%u skipped=%u\n", (unsigned)s_steps, (unsigned)s_done.size(), (unsigned)s_skipped);
     fflush(stdout);
     std::exit(0);
   }
