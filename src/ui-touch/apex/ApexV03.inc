@@ -494,7 +494,8 @@ static void apexV03Tick() {
   apexRobotTick();
 #endif
   apexV04Tick();
-  apexTeamTick();
+  AX_PH("apex:team", apexTeamTick());
+  AX_PH("apex:report", apexReportTick());
   // live labels on the open pages
   char b[700];
   if (s_ax_team_lbl && lv_obj_is_valid(s_ax_team_lbl)) { apexTeamListText(b, sizeof b); lv_label_set_text(s_ax_team_lbl, b); }

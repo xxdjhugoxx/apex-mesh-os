@@ -9,6 +9,7 @@
 #pragma once
 #include <stdint.h>
 namespace apexhang {
+enum : uint8_t { kStGpsHadFix = 1, kStGpsFix = 2, kStWifiOn = 4, kStWifiUp = 8, kStBleOn = 16, kStBleLink = 32, kStSd = 64, kStScreenOff = 128 };
 static const uint32_t kHangMs = 45000;   // longer than any legitimate loop stall (SD format, flash bursts)
 // Pure rule (host-tested): is the loop hung? started: the loop has beaten at least once.
 inline bool hung(bool started, uint32_t now, uint32_t last_beat, uint32_t paused_until) {
@@ -21,6 +22,21 @@ inline bool hung(bool started, uint32_t now, uint32_t last_beat, uint32_t paused
 void apexHangBeat();
 // What the loop is doing now (a string literal): shown after a hang. nullptr = "loop".
 void apexHangPhase(const char* phase);
+// 0.4.8.3: the loop section running now (a string literal: "ui:timers", "mesh", "wifi-sm"...).
+// Set at every checkpoint of the loop, so a hang always names where it was, even with no phase.
+void apexHangSection(const char* section);
+// 0.4.8.3: the device state of the last second before a crash, kept in RTC memory across the
+// restart, for the crash report (/APEX/reports). bits: see apexhang::kSt*.
+void apexHangNoteState(uint8_t bits);
+struct ApexPrevRun {
+  bool valid;               // false: the last restart was a power-on (nothing kept)
+  uint32_t uptime_s;        // up this long, last second before the restart
+  uint32_t heap_int, largest_int, heap_psram;   // free internal / largest internal block / free PSRAM
+  uint8_t state;            // apexhang::kSt* bits
+};
+ApexPrevRun apexHangPrevRun();
+// The hang phase of the last restart, without clearing it (for the crash report), else nullptr.
+const char* apexHangLastPhase();
 // Known long work on the loop task (a card format): no hang verdict for ms.
 void apexHangPause(uint32_t ms);
 // Start the watcher task (once, at the end of setup()).

@@ -1,4 +1,21 @@
 #include "../ApexHangWatch.h"   // 0.4.8
+// 0.4.8.3: run a periodic job under a name, so a hang report says which job was stuck.
+#define AX_PH(name, call) do { apexHangPhase(name); call; apexHangPhase(nullptr); } while (0)
+// 0.4.8.3 (map speed): the installed-pack list and its directory caches are read by the map tile
+// worker too. Every reader on another task and every writer holds this lock (recursive).
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+static SemaphoreHandle_t apexPmMutex() {
+  static SemaphoreHandle_t m = nullptr;   // made on the loop task, before the worker exists
+  if (!m) m = xSemaphoreCreateRecursiveMutex();
+  return m;
+}
+struct ApexPmLock {
+  ApexPmLock() { if (SemaphoreHandle_t m = apexPmMutex()) xSemaphoreTakeRecursive(m, portMAX_DELAY); }
+  ~ApexPmLock() { if (SemaphoreHandle_t m = apexPmMutex()) xSemaphoreGiveRecursive(m); }
+  ApexPmLock(const ApexPmLock&) = delete;
+  ApexPmLock& operator=(const ApexPmLock&) = delete;
+};
 // SPDX-License-Identifier: MIT
 // APEX Mesh OS: forward declarations for the hooks UITask.cpp calls before
 // apex/ApexUi.inc (the implementation) is included further down the file.
@@ -60,6 +77,15 @@ static bool apexPmLoad(uint8_t z, int32_t x, int32_t y, uint8_t** out, size_t* o
 static bool apexPmHas(uint8_t z, int32_t x, int32_t y);
 // Area zoom cap: the levels the map may use at its centre (0 = no limit).
 static uint32_t apexZoomLevels();
+static void apexReportTick();
+static bool apexTwBeginRender();                                                // 0.4.8.3 map speed (ApexTileWorker.inc)
+static int apexTwGet(uint8_t z, int32_t x, int32_t y, uint8_t* dst, size_t cap);
+static void apexTwAfterRender(uint8_t z, double cwx, double cwy, uint32_t levels);
+static void apexTwInvalidate();
+static bool apexTwBusy();                         // 0.4.8.3: crash reports to the SD card (ApexReports.inc)
+static void apexZoomBtnsSync();                        // 0.4.8.3: + dimmed at the zoom limit
+static void apexZoomLimitHint();                       // 0.4.8.3: + tapped at the limit
+static void apexZoomSteppedBack(uint8_t from, uint8_t to);   // 0.4.8.3: panned past a pack's edge
 // A missing tile: a calm grid in the slot buffer.
 static void apexPlaceholderTile(uint8_t* rgb565, size_t cap);
 // After renderMapTiles: the small note / "max detail" hint / Download maps button.

@@ -283,7 +283,7 @@ struct ApexDl {
 static ApexDl s_dl;
 static bool s_ax4_dl_rebuild = false;
 static volatile bool s_ax_sd_busy = false;   // a download or the card test owns the card (see apexSdBusy)
-static bool apexSdBusy() { return s_ax_sd_busy || apexUsbOwnsCard(); }   // 0.4.5: the computer has the card
+static bool apexSdBusy() { return s_ax_sd_busy || apexUsbOwnsCard() || apexTwBusy(); }   // 0.4.5: the computer has the card; 0.4.8.3: the map tile worker reads
 static char s_ax_test_msg[320] = "";
 static volatile bool s_ax_test_stress = false, s_ax_test_stop = false, s_ax_test_running = false;
 static volatile bool s_ax_test_speed = false;   // 0.4.5: the download speed test instead of the card test
@@ -1372,8 +1372,11 @@ static int apexPmCandidates(uint8_t z, int32_t x, int32_t y, int* out, int cap) 
   return k;
 }
 
-static bool apexPmFind(uint8_t z, int32_t x, int32_t y, bool want_data, uint8_t** out, size_t* out_len) {
-  if (want_data) s_ax_pm_gray = false;
+// 0.4.8.3: callable from the map tile worker: the gray flag comes back in *gray (no global),
+// and the pack list + directory caches are held under the pack lock.
+static bool apexPmFindEx(uint8_t z, int32_t x, int32_t y, bool want_data, uint8_t** out, size_t* out_len, bool* gray) {
+  ApexPmLock pm_lock;
+  if (gray) *gray = false;
   if (x < 0 || y < 0) return false;
   int cand[kPmTilesMax];
   const int k = apexPmCandidates(z, x, y, cand, kPmTilesMax);
@@ -1394,10 +1397,16 @@ static bool apexPmFind(uint8_t z, int32_t x, int32_t y, bool want_data, uint8_t*
     PmTilesCard::close(file);
     if (!ok || memcmp(data, sig, sizeof sig)) { lvglPsramFree(data); continue; }
     *out = data; *out_len = len;
-    s_ax_pm_gray = apexPmIsOverview(cand[c]);   // 0.4.6: the overview is drawn gray
+    if (gray) *gray = apexPmIsOverview(cand[c]);   // 0.4.6: the overview is drawn gray
     return true;
   }
   return false;
+}
+static bool apexPmFind(uint8_t z, int32_t x, int32_t y, bool want_data, uint8_t** out, size_t* out_len) {
+  bool gray = false;
+  const bool r = apexPmFindEx(z, x, y, want_data, out, out_len, &gray);
+  if (want_data) s_ax_pm_gray = gray;
+  return r;
 }
 static bool apexPmLoad(uint8_t z, int32_t x, int32_t y, uint8_t** out, size_t* out_len) { return apexPmFind(z, x, y, true, out, out_len); }
 static bool apexPmHas(uint8_t z, int32_t x, int32_t y) { return apexPmFind(z, x, y, false, nullptr, nullptr); }
@@ -1406,14 +1415,10 @@ static bool apexPmHas(uint8_t z, int32_t x, int32_t y) { return apexPmFind(z, x,
 static uint8_t apexPmMaxZoomAt(double lat, double lon) {
   if (!s_tiles_from_sd || s_tile_fs != mapSdStorage() || s_map_style != 0 || !mapSdStorageMounted()) return 0;
   if (!s_pmtiles_scanned) pmTilesScan();
-  uint8_t z = 0;
-  const int32_t la = (int32_t)(lat * 1e7), lo = (int32_t)(lon * 1e7);
-  for (int i = 0; i < s_pmtiles_count; ++i) {
+  return apexux::deepestAt(s_pmtiles_count, (int32_t)(lat * 1e7), (int32_t)(lon * 1e7), [](int i, apexux::PackBox& b) {
     const PmTiles::Header& h = s_pmtiles[i].header;
-    if (apexHeaderHasBounds(h) && (la < h.min_lat_e7 || la > h.max_lat_e7 || lo < h.min_lon_e7 || lo > h.max_lon_e7)) continue;
-    if (h.max_zoom > z) z = h.max_zoom;
-  }
-  return z;
+    b = { h.min_lat_e7, h.max_lat_e7, h.min_lon_e7, h.max_lon_e7, h.max_zoom, apexHeaderHasBounds(h) };
+  });
 }
 #else
 static bool apexPmLoad(uint8_t, int32_t, int32_t, uint8_t**, size_t*) { return false; }
@@ -1437,7 +1442,7 @@ static uint8_t apexAreaMaxZoom() {
 // With nothing installed here: every level (the map shows "Not downloaded" tiles).
 static uint32_t apexZoomLevels() {
   if (s_c4.fetch_browse) return 0;   // browsing online: wadamesh's own rules
-  return apexux::zoomLevels(apexAreaMaxZoom());   // 0.4.6: to 19 inside a region (enlarged), 7 outside
+  return apexux::zoomLevels(apexAreaMaxZoom());   // 0.4.8.3: to the deepest pack here, 7 outside (never enlarged)
 }
 
 // A missing tile: a light gray square with a faint grid (0.4.6: matches the gray overview).
@@ -1505,9 +1510,17 @@ static void apexMapAfterRender(int n_placeholder, int n_overzoom) {
     t = b;
   } else if (n_placeholder > 0 && installed) {
     t = "Not downloaded here";
-  } else if (apexux::pastDetail(s_map_zoom, hi) || (hi > apexux::kOverviewMax && n_overzoom > 0)) {
-    t = "Detail limit: enlarged";
   }
+  (void)hi;   // 0.4.8.3: no "Detail limit: enlarged" badge (the map never enlarges)
+#if defined(WADA_WEB)
+  // Robot: no screen may render past the zoom the installed packs hold here, nor enlarged tiles.
+  if (getenv("APEX_ROBOT") && !s_c4.fetch_browse) {
+    const uint8_t cap = apexux::zoomCap(apexAreaMaxZoom());
+    if (s_map_zoom > cap) printf("[robot] FAIL zoom %u rendered above the available %u\n", (unsigned)s_map_zoom, (unsigned)cap);
+    if (n_overzoom > 0) printf("[robot] FAIL %d enlarged tiles at zoom %u\n", n_overzoom, (unsigned)s_map_zoom);
+  }
+#endif
+  apexZoomBtnsSync();
   if (t && !(n_placeholder > 0 && !installed)) {
     lv_label_set_text(s_ax_map_hint, t);
     lv_obj_set_width(s_ax_map_hint, LV_SIZE_CONTENT);
@@ -3032,8 +3045,8 @@ static void apexV04Tick() {
 #if defined(WADA_WEB)
   apexSim4Tick();
 #endif
-  apexDlTick();
-  apexV041Tick();   // 0.4.1: asks before setting a zone from GPS (replaces apexTzAutoTick's silent pick)
+  AX_PH("apex:download", apexDlTick());
+  AX_PH("apex:gps-tz", apexV041Tick());   // 0.4.1: asks before setting a zone from GPS (replaces apexTzAutoTick's silent pick)
   {
     static uint8_t s_fail_shown = 0;
     if (s_dl.fail != s_fail_shown) { s_fail_shown = s_dl.fail; s_ax4_dl_rebuild = true; }   // Retry now row appears/goes
@@ -3042,13 +3055,13 @@ static void apexV04Tick() {
     char b[300]; apexDl4Text(b, sizeof b); lv_label_set_text(s_ax4_dl_lbl, b);
     if (s_ax4_dl_rebuild) { s_ax4_dl_rebuild = false; apexMapsPageRebuild(); }
   } else { s_ax4_dl_lbl = nullptr; s_ax4_dl_rebuild = false; }
-  apexStorageTestTick();
-  apexV045Tick();
-  apexV046Tick();
-  apexV047Tick();
-  apexUsbTick();
-  apexUsbNewMapsTick();
-  if (apexSdLogTakeDirty()) apexSdLogSave();   // NVS, never the card
+  AX_PH("apex:cardtest", apexStorageTestTick());
+  AX_PH("apex:v045", apexV045Tick());
+  AX_PH("apex:v046", apexV046Tick());
+  AX_PH("apex:gnss", apexV047Tick());
+  AX_PH("apex:usb", apexUsbTick());
+  AX_PH("apex:newmaps", apexUsbNewMapsTick());
+  if (apexSdLogTakeDirty()) AX_PH("apex:sdlog-save", apexSdLogSave());   // NVS, never the card
   if (s_ax4_sd_lbl && lv_obj_is_valid(s_ax4_sd_lbl)) {
     char b[600]; apexSd4Text(b, sizeof b); lv_label_set_text(s_ax4_sd_lbl, b);
     if (s_ax4_sd_shown_gen != s_ax_inst_gen && apexSdWastes()) { s_ax4_sd_shown_gen = s_ax_inst_gen; openSettingsCategory(CAT_APEX_STORAGE); }

@@ -1,7 +1,7 @@
 // APEX Mesh OS 0.4.6: the map + UX update from the 0.4.4 drive test (MIT).
 //  - the overview map is drawn gray, the downloaded regions in full color (ApexUx.h rules)
-//  - big [+] / [-] in the bottom-left corner, no slider; inside a region zoom goes to 19
-//    (enlarged past the region's own depth, "Detail limit" hint), outside it stops at 7
+//  - big [+] / [-] in the bottom-left corner, no slider. 0.4.8.3 zoom rule: zoom stops at the
+//    deepest pack covering the centre (never enlarged), outside every pack at 7
 //  - Locate (centre on me + Locate zoom + Follow on), Re-center after a drag or zoom by hand,
 //    a blue dot with a heading arrow and an accuracy circle
 //  - Settings > Offline maps: Locate zoom (Close / Medium / Far)
@@ -118,6 +118,32 @@ static void apexRecenterCb(lv_event_t* e) {
 // ======================================================================
 static constexpr lv_coord_t kAxZoomW = 40, kAxZoomH = 34;
 static lv_coord_t apexMapBottomInset() { return 4; }   // the map tab already ends above the tab bar
+// 0.4.8.3 zoom rule: + is dimmed at the limit (it still takes the tap, to say why).
+static void apexZoomBtnsSync() {
+  if (!s_map_btn_zoomin || !lv_obj_is_valid(s_map_btn_zoomin)) return;
+  const bool lim = mapZoomFitLevels() && apexux::atZoomLimit(s_map_zoom, apexAreaMaxZoom());
+  lv_obj_set_style_opa(s_map_btn_zoomin, lim ? LV_OPA_40 : LV_OPA_COVER, LV_PART_MAIN);
+}
+static void apexZoomLimitHint() {
+  static bool told = false;   // the long hint once per start, then a short toast
+  const uint8_t d = apexAreaMaxZoom();
+  if (!g_lv.task) return;
+  if (told || d >= 17) { g_lv.task->showAlert("Max detail here", 1200); return; }
+  told = true;
+  showConfirm(d > apexux::kOverviewMax
+                ? "Max detail here.\n\nFor street detail add your county map (installer Step 5)."
+                : "No detailed map here.\n\nAdd this state's map, or your county's for street detail (installer Step 5).",
+              "OK", nullptr);
+}
+static void apexZoomSteppedBack(uint8_t from, uint8_t to) {
+#if defined(WADA_WEB)
+  if (getenv("APEX_ROBOT")) printf("[robot] zoom stepped back %u -> %u at the pack edge\n", (unsigned)from, (unsigned)to);
+#endif
+  if (!g_lv.task || to >= from) return;
+  char b[64];
+  snprintf(b, sizeof b, to > apexux::kOverviewMax ? "Zoom %u: the most detail here" : "Zoom %u: no detailed map here", (unsigned)to);
+  g_lv.task->showAlert(b, 1500);
+}
 static void apexZoomButtonsPlace() {
   if (!s_map_btn_zoomin || !s_map_btn_zoomout) return;
   const lv_coord_t bottom = apexMapBottomInset();
@@ -383,10 +409,17 @@ static void apexLocateZoomCb(lv_event_t* e) {
   s_ax6_lzoom = (uint8_t)(intptr_t)lv_event_get_user_data(e);
   if (s_ax6_lzoom > apexux::kFar) s_ax6_lzoom = apexux::kClose;
   apexV046Save();
+  // 0.4.8.3 field bug: the row never showed the new pick, so Medium and Far looked like they did nothing.
+  setChoicePick(lv_obj_get_parent(lv_event_get_current_target(e)), s_ax6_lzoom);
+  if (g_lv.task) {
+    char b[64];
+    snprintf(b, sizeof b, "Locate zoom: %s", apexux::locateZoomName(s_ax6_lzoom));
+    g_lv.task->showAlert(b, 1200);
+  }
 }
 static void apexLocateZoomRow(lv_obj_t* card) {
   apexV046Load();
-  setChoiceRow(card, "Locate zoom", "How close the GPS button zooms in. Close: street level. Medium: the town. Far: the area.",
+  setChoiceRow(card, "Locate zoom", "How close the GPS button zooms in. Close: the most detail your maps have here. Medium: the town. Far: the area.",
                kAxLocateZoom, 3, s_ax6_lzoom, apexLocateZoomCb);
 }
 

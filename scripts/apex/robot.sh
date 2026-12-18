@@ -38,7 +38,10 @@ catalog-live:APEX_SIM_CATALOG=$ROOT/test/fixtures/apex/catalog-2026-12-17.txt AP
 catalog-3x:APEX_SIM_CATALOG=$OUT/catalog-3x.txt APEX_SIM_SD=florida APEX_SIM_LISTING=1
 sd-damaged-pack:APEX_SIM_SD=damaged APEX_SIM_LISTING=1
 sd-half-download:APEX_SIM_SD=halfdl
-safe-mode:APEX_SIM_SAFE=1 APEX_SIM_SD=halfdl"
+safe-mode:APEX_SIM_SAFE=1 APEX_SIM_SD=halfdl
+soak-12h:APEX_SIM_TIME_SCALE=120 APEX_SIM_SD=florida APEX_SIM_LISTING=1 $GPS"
+# 0.4.8.3: soak-12h = the T-Deck left on for 12 device hours (clocks x120, ~6 real minutes), once, in
+# "soak" mode: every periodic timer fires; FAIL on a loop pass gap over 2 real s or the heap growing.
 # 0.4.8 (B22): the catalog three times its 2026-12-17 size (unique ids), for headroom.
 awk '/^#/ {next} {print "x0" $0; print "x1" $0; print "x2" $0}' "$ROOT/test/fixtures/apex/catalog-2026-12-17.txt" > "$OUT/catalog-3x.txt"
 for d in "$ROOT"/scripts/apex/robot-data/*/; do   # data dirs saved by older releases (upgrade test)
@@ -82,6 +85,7 @@ run_one() {   # cond mode seconds env...
   local steps; steps=$(awk '/^\[robot\] start/{t+=last; last=0} /^\[robot\] beat /{last=$3} /^\[robot\] DONE/{sub(/.*steps=/,""); last=$1+0} END{print t+last+0}' "$log")
   # 0.4.8: a run that did (almost) nothing is not a pass. Minimum steps per minute of run time.
   local per_min; [ "$mode" = walk ] && per_min="${APEX_ROBOT_MIN_WALK:-40}" || per_min="${APEX_ROBOT_MIN_MONKEY:-60}"
+  [ "$mode" = soak ] && per_min=20
   local min_steps=$(( sec * per_min / 60 ))
   if [ "$res" = PASS ] && [ "${steps:-0}" -lt "$min_steps" ]; then res="FAIL"; why="$why; only ${steps:-0} steps (minimum $min_steps)"; fi
   printf '%-22s %-6s %-4s steps=%-6s restarts=%-3s warns=%-3s seed=%-6s %s\n' "$cond" "$mode" "$res" "${steps:-0}" "$restarts" "$warns" "$seed" "$why" > "$OUT/$cond-$mode.res"
@@ -91,6 +95,7 @@ LIST=()
 while IFS= read -r line; do
   cond="${line%%:*}"; envs="${line#*:}"
   [ -n "$ONLY" ] && [[ ",$ONLY," != *",$cond,"* ]] && continue
+  if [[ "$cond" == soak-* ]]; then LIST+=("$cond soak ${APEX_SOAK_SEC:-400} $envs"); continue; fi
   LIST+=("$cond walk $WSEC $envs" "$cond monkey $SEC $envs")
 done <<< "$CONDS"
 printf '%s\n' "${LIST[@]}" | xargs -P "$JOBS" -I{} bash -c 'run_one {}'

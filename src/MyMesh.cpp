@@ -1,3 +1,9 @@
+#if defined(APEX_EXTRAS) && APEX_EXTRAS && defined(ESP32)
+#include "ui-touch/ApexHangWatch.h"   // APEX 0.4.8.3: name the loop's periodic jobs in a hang report
+#define APEX_PH(name, call) do { apexHangPhase(name); call; apexHangPhase(nullptr); } while (0)
+#else
+#define APEX_PH(name, call) do { call; } while (0)
+#endif
 #if APEX_EXTRAS
 #if defined(APEX_EXTRAS) && APEX_EXTRAS
 #include "helpers/ApexTimeSource.h"
@@ -6820,11 +6826,11 @@ void MyMesh::loop() {
     if (defer) {
       dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);   // re-check soon; don't rewrite yet
     } else {
-      saveContacts();                 // updates _last_saved_contacts_n + _next_contacts_refresh_save
+      APEX_PH("contacts-save", saveContacts());   // updates _last_saved_contacts_n + _next_contacts_refresh_save
       dirty_contacts_expiry = 0;
     }
   }
-  serviceSyncHistory();   // coalesced app-sync ring / cursor writes
+  APEX_PH("sync-history", serviceSyncHistory());   // coalesced app-sync ring / cursor writes
 
 #if defined(ENABLE_ADVERT_ON_BOOT) && ENABLE_ADVERT_ON_BOOT == 1
   // Fire the one-shot boot advert when the scheduled time passes. Flood so
@@ -6834,7 +6840,8 @@ void MyMesh::loop() {
   if (!_boot_advert_done && _boot_advert_due_ms != 0 &&
       _ms->getMillis() >= _boot_advert_due_ms) {
     _boot_advert_done = true;
-    bool ok = sendAdvert(true);
+    bool ok = false;
+    APEX_PH("boot-advert", ok = sendAdvert(true));
 #ifdef DISPLAY_CLASS
     if (_ui) {
       char dbg[64];

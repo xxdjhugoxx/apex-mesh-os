@@ -17,36 +17,46 @@ constexpr uint8_t kZoomMin     = 3;
 
 // ---- Zoom ---------------------------------------------------------------------------
 // deepest = the deepest installed level at the map centre (a region's max zoom, 7 where only
-// the overview covers it, 0 where nothing does). Inside a region the map goes to 19: past the
-// region's own depth the tiles are drawn enlarged. Outside every region it stops at the
-// overview's 7. With nothing installed at all, no limit (the "Not downloaded" pattern shows).
+// the overview covers it, 0 where nothing does).
+// 0.4.8.3 zoom rule (Hugo, 2026-12-18): never enlarged tiles. The map stops at the deepest pack
+// covering the centre (state 14, county 16, city 17); with no pack there, at the overview's 7.
+// (Online browsing has its own limit: the caller skips this.)
 inline uint8_t zoomCap(uint8_t deepest) {
-  if (deepest == 0) return kZoomMax;
-  if (deepest <= kOverviewMax) return deepest;
-  return kZoomMax;
+  if (deepest <= kOverviewMax) return kOverviewMax;
+  return deepest > kZoomMax ? kZoomMax : deepest;
 }
 // The bitmask of levels the zoom controls may use (bit z = level z allowed).
 inline uint32_t zoomLevels(uint8_t deepest) {
   const uint8_t top = zoomCap(deepest);
   return ((1u << (top + 1)) - 1) & ~((1u << kZoomMin) - 1);
 }
-// Is level z past the installed detail (drawn enlarged)? Used for the "detail limit" hint.
-inline bool pastDetail(uint8_t z, uint8_t deepest) { return deepest > kOverviewMax && z > deepest; }
+// The deepest pack covering a point. get(i, box) fills pack i's box; a pack without bounds
+// (has_bounds false) covers everywhere. Same rule as the map's apexPmMaxZoomAt.
+struct PackBox { int32_t min_lat_e7, max_lat_e7, min_lon_e7, max_lon_e7; uint8_t max_zoom; bool has_bounds; };
+template <class Get>
+inline uint8_t deepestAt(int n, int32_t lat_e7, int32_t lon_e7, Get get) {
+  uint8_t z = 0;
+  for (int i = 0; i < n; ++i) {
+    PackBox b;
+    get(i, b);
+    if (b.has_bounds && (lat_e7 < b.min_lat_e7 || lat_e7 > b.max_lat_e7 || lon_e7 < b.min_lon_e7 || lon_e7 > b.max_lon_e7)) continue;
+    if (b.max_zoom > z) z = b.max_zoom;
+  }
+  return z;
+}
+// At the limit: the + button is dimmed and a tap says why.
+inline bool atZoomLimit(uint8_t z, uint8_t deepest) { return z >= zoomCap(deepest); }
+// The zoom after the centre moved (a pan, Go to): past the new limit it steps back to it
+// (a county z16 panned into state-only coverage lands on 14); never deeper than before.
+inline uint8_t zoomAfterMove(uint8_t z, uint8_t deepest_here) {
+  const uint8_t cap = zoomCap(deepest_here);
+  return z > cap ? cap : z;
+}
 
-// Overzoom: may tile z be drawn from an ancestor at level src_z? Never the overview past its
-// own levels: beyond z7 outside a region the map shows the light "Not downloaded" pattern
-// (a blurred world map would look like real detail).
-inline bool overzoomSourceOk(uint8_t z, uint8_t src_z) {
-  if (src_z >= z) return false;
-  if (z > kOverviewMax && src_z <= kOverviewMax) return false;
-  return true;
-}
-// The ancestor depth to try first for a tile at z when the deepest installed level is d:
-// straight to the region's own deepest level (no probes of levels that cannot exist).
-inline int overzoomFirstDepth(uint8_t z, uint8_t deepest) {
-  if (deepest <= kOverviewMax || z <= deepest) return 1;
-  return (int)(z - deepest);
-}
+// Overzoom: may tile z be drawn enlarged from an ancestor at level src_z? 0.4.8.3 zoom rule:
+// never. A gap (a pan across a pack's edge) shows the light "Not downloaded" pattern, which
+// says what it is; an enlarged tile looks like real detail and is not.
+inline bool overzoomSourceOk(uint8_t, uint8_t) { return false; }
 
 // Archive order at low zoom: the gray overview wins over a region for a tile that is not
 // entirely inside that region (a state pack's z5 tile is mostly empty outside the state).
@@ -61,15 +71,11 @@ inline uint8_t overviewGray(uint8_t r, uint8_t g, uint8_t b) {
 
 // ---- Locate zoom (Settings > Offline maps > Locate zoom) ------------------------------
 enum LocateZoom : uint8_t { kClose = 0, kMedium = 1, kFar = 2 };
-// Close = as close as the map stays readable: the region's depth + 2 (4x enlarged), at most 19
-// (a z13 state pack: 15; a z16 county pack: 18; a z17+ pack: 19). Medium = 14 where the region
-// stops at 14 or less, else 15. Far = 11. Never deeper than the cap here.
+// 0.4.8.3: Close = the most detail here (the zoom limit: a state 14, a county 16, a city 17).
+// Medium = the town (13). Far = the area (11). Always capped by the zoom limit, never enlarged.
 inline uint8_t locateZoom(uint8_t choice, uint8_t deepest) {
-  uint8_t want;
-  if (choice == kFar) want = 11;
-  else if (choice == kMedium) want = (deepest > kOverviewMax && deepest <= 14) ? 14 : 15;
-  else want = deepest > kOverviewMax ? (uint8_t)(deepest + 2 > kZoomMax ? kZoomMax : deepest + 2) : 16;
   const uint8_t cap = zoomCap(deepest);
+  uint8_t want = choice == kFar ? 11 : choice == kMedium ? 13 : cap;
   if (want > cap) want = cap;
   if (want < kZoomMin) want = kZoomMin;
   return want;

@@ -39151,14 +39151,14 @@ static char           s_tile_root_default[16] = "";
 // resume against the new backend. The critical section closes both races:
 // worker-start vs swap-request, and worker-finish vs the next queued request.
 static portMUX_TYPE   s_tile_backend_mux = portMUX_INITIALIZER_UNLOCKED;
-static volatile bool s_tile_worker_active = false;
+static volatile uint8_t s_tile_worker_active = 0;   // APEX 0.4.8.3: a count (the Wi-Fi fetcher + the map tile worker)
 static volatile bool s_tile_backend_swap_requested = false;
 
 static bool tileBackendSwapTryBegin() {
   bool ready;
   portENTER_CRITICAL(&s_tile_backend_mux);
   s_tile_backend_swap_requested = true;
-  ready = !s_tile_worker_active;
+  ready = s_tile_worker_active == 0;
   portEXIT_CRITICAL(&s_tile_backend_mux);
   return ready;
 }
@@ -39180,7 +39180,7 @@ static bool tileBackendSwapRequested() {
 static bool tileFetchWorkerActive() {
   bool active;
   portENTER_CRITICAL(&s_tile_backend_mux);
-  active = s_tile_worker_active;
+  active = s_tile_worker_active != 0;
   portEXIT_CRITICAL(&s_tile_backend_mux);
   return active;
 }
@@ -39191,7 +39191,7 @@ class TileBackendWorkerLease {
     for (;;) {
       portENTER_CRITICAL(&s_tile_backend_mux);
       if (!s_tile_backend_swap_requested) {
-        s_tile_worker_active = true;
+        ++s_tile_worker_active;
         _held = true;
       }
       portEXIT_CRITICAL(&s_tile_backend_mux);
@@ -39203,7 +39203,7 @@ class TileBackendWorkerLease {
   void release() {
     if (!_held) return;
     portENTER_CRITICAL(&s_tile_backend_mux);
-    s_tile_worker_active = false;
+    if (s_tile_worker_active) --s_tile_worker_active;
     portEXIT_CRITICAL(&s_tile_backend_mux);
     _held = false;
   }
@@ -41940,6 +41940,10 @@ static void pmTilesDropDirectories() {
 }
 
 static void resetPmTilesArchiveCache() {
+#if APEX_EXTRAS
+  ApexPmLock pm_lock;   // 0.4.8.3: the map tile worker reads these
+  apexTwInvalidate();   // and its decoded tiles are stale now
+#endif
   s_pmtiles_scanned = false;
   s_pmtiles_count = 0;
   s_pmtiles_problem_count = 0;
@@ -42028,6 +42032,9 @@ static bool pmTilesDirHasOtherArchive(fs::FS* fs, const char* dir_path) {
 // top level of /maps is walked, by name (getNextFileName opens nothing, and one
 // entry openNextFile can't open would end the walk early).
 static void pmTilesScan() {
+#if APEX_EXTRAS
+  ApexPmLock pm_lock;   // 0.4.8.3: the map tile worker reads the list
+#endif
   resetPmTilesArchiveCache();
   s_pmtiles_scanned = true;
   if (!s_pmtiles) s_pmtiles = (PmTilesArchive*)psAlloc(sizeof(PmTilesArchive) * kPmTilesMax);
@@ -42669,11 +42676,11 @@ static void mapZoomFitApply() {
   int lo = k_map_zoom_min, hi = k_map_zoom_max;
   bool moved = false;
 #if APEX_EXTRAS
-  // APEX: the slider stops at the deepest level installed here. A zoom past it (the map was
-  // panned from a city into a county) stays while the enlarged tiles can cover it.
+  // APEX 0.4.8.3 zoom rule: the map stops at the deepest pack here, never enlarged. A zoom past
+  // it (panned from a county z16 into state-only coverage) steps back to the limit (14).
   if (levels) {
     hi = 31 - __builtin_clz(levels);
-    if (s_map_zoom > hi + MapOverzoom::kMaxDepth) { s_map_zoom = (uint8_t)hi; moved = true; }
+    if (s_map_zoom > hi) { apexZoomSteppedBack(s_map_zoom, (uint8_t)hi); s_map_zoom = (uint8_t)hi; moved = true; }
   }
   if (false)
 #endif
@@ -42895,6 +42902,12 @@ static void renderMapTiles() {
   // Progressive-paint throttle — see the lv_refr_now() call inside the loop.
   uint32_t prog_last_ms = 0;
   int      prog_painted = 0;
+#if APEX_EXTRAS
+  // 0.4.8.3 (map speed): tiles come from the PSRAM cache the tile worker fills; a miss is queued
+  // (n_pending) and drawn by a follow-up render, never read or decoded on this task.
+  const bool tw_on = apexTwBeginRender();
+  int n_pending = 0;
+#endif
   for (int i = 0; i < n_wanted; ++i) {
     if (wanted[i].placed) { any_loaded = true; continue; }
     // Pick an empty slot, PREFERRING one that already owns a reusable 128 KB
@@ -42936,8 +42949,15 @@ static void renderMapTiles() {
     uint8_t  ovz = 0;
 #if APEX_EXTRAS
     s_ax_pm_gray = false;
-    const bool ax_loaded = loadTileJpeg(s_map_zoom, wanted[i].tx, wanted[i].ty, &jpeg, &jlen, &repairable_cache);
-    const bool ax_gray = ax_loaded && apexTileGray(s_map_zoom);   // 0.4.6: the overview, gray
+    bool ax_cached = false, ax_none = false;
+    if (tw_on) {
+      const int r = apexTwGet(s_map_zoom, wanted[i].tx, wanted[i].ty, dst->rgb565, kTileBufBytes);
+      if (r == 0) { ++n_pending; continue; }   // the worker is on it: the backdrop stays meanwhile
+      ax_cached = r == 1;
+      ax_none = r == -1;                        // no pack has it: the stand-in below, no card read here
+    }
+    const bool ax_loaded = ax_cached || (!ax_none && loadTileJpeg(s_map_zoom, wanted[i].tx, wanted[i].ty, &jpeg, &jlen, &repairable_cache));
+    const bool ax_gray = ax_loaded && !ax_cached && apexTileGray(s_map_zoom);   // 0.4.6: the overview, gray (cached: already)
     if (!ax_loaded) {
 #else
     if (!loadTileJpeg(s_map_zoom, wanted[i].tx, wanted[i].ty,
@@ -42970,6 +42990,9 @@ static void renderMapTiles() {
     // per-tile malloc, so PSRAM never fragments. PNG (0x89 'P' 'N' 'G') → lodepng
     // (LVGL's lv_png is broken here); else the DIRECT tjpgd path (streams MCUs into
     // the buffer through a shared 4 KB work pool). 256 px cap == native tile size.
+#if APEX_EXTRAS
+    if (ax_cached) { rgb = dst->rgb565; dw = dh = 256; } else
+#endif
     if (!ovz) {
       rgb = (jlen >= 4 && jpeg[0] == 0x89 && jpeg[1] == 'P' && jpeg[2] == 'N' && jpeg[3] == 'G')
               ? decodePngToRgb565(jpeg, jlen, &dw, &dh, dst->rgb565, kTileBufBytes)
@@ -43072,8 +43095,15 @@ static void renderMapTiles() {
     vTaskDelay(1);
   }
 
+#if APEX_EXTRAS
+  if (n_pending) any_loaded = true;   // tiles on their way: not "no map here"
+  if (tw_on) apexTwAfterRender(s_map_zoom, cwx, cwy, mapZoomFitLevels());   // the next zoom step, decoded ahead
+#endif
 #if MAP_ZOOM_BACKDROP
-  // Pass 2 is done: drop the previous zoom's backdrop tiles.
+  // Pass 2 is done: drop the previous zoom's backdrop tiles (APEX: once no tile is still on its way).
+#if APEX_EXTRAS
+  if (n_pending == 0)
+#endif
   for (int _ti = 0; _ti < k_map_visible_tiles_max; ++_ti) {
     MapTile& t = s_map_tiles[_ti];
     if (t.in_use && t.z != s_map_zoom) releaseMapTileSlot(t);
@@ -46022,8 +46052,6 @@ static void mapZoomValFlash() {
   // set_pos and no status-bar offset, so a hand-computed y would sit low.
 #if APEX_EXTRAS
   if (s_map_btn_zoomin && lv_obj_is_valid(s_map_btn_zoomin)) {   // 0.4.6: the buttons are bottom-left
-    if (apexux::pastDetail(s_map_zoom, apexAreaMaxZoom()))
-      lv_label_set_text_fmt(s_map_zoom_val, "zoom %d - detail limit, enlarged", (int)s_map_zoom);
     lv_obj_align_to(s_map_zoom_val, s_map_btn_zoomin, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
   } else
 #endif
@@ -46112,7 +46140,8 @@ static void mapZoomStep(bool zoom_in) {
   }
   if (!want) {
 #if APEX_EXTRAS
-    if (g_lv.task) g_lv.task->showAlert(zoom_in ? "Max detail for this area" : TR("Min zoom for this pack"), 1200);
+    if (zoom_in) { apexZoomLimitHint(); return; }   // 0.4.8.3: once, what to add for more detail
+    if (g_lv.task) g_lv.task->showAlert(TR("Min zoom for this pack"), 1200);
 #else
     if (g_lv.task) g_lv.task->showAlert(zoom_in ? TR("Max zoom for this pack") : TR("Min zoom for this pack"), 1200);
 #endif
@@ -67198,6 +67227,8 @@ static void drawerStepCb(lv_event_t* e) {
 #include "apex/ApexChannels.inc" // APEX Mesh OS 0.4.7: channels in your area (MIT)
 #include "apex/ApexUsb.inc"  // APEX Mesh OS 0.4.5: USB drive mode (MIT)
 #include "apex/ApexSimRobot.inc" // APEX Mesh OS 0.4.8: the simulator robot (WADA_WEB only) (MIT)
+#include "apex/ApexReports.inc"  // APEX Mesh OS 0.4.8.3: crash reports to /APEX/reports by themselves (MIT)
+#include "apex/ApexTileWorker.inc" // APEX Mesh OS 0.4.8.3: map tiles read + decoded off the loop task (MIT)
 static void openAppDrawer() {
   if (apexHomeEnabled() && !s_apex_wada_drawer) apexRenderHome();   // APEX tiles take the drawer's place
   else renderAppDrawer(true);
@@ -90343,6 +90374,7 @@ void stallLog(const char* tag, uint32_t dur_ms) {
   if (g_stall_cnt < 16) g_stall_cnt++;
   Serial.printf("[STALL] %s %lums\n", tag, (unsigned long)dur_ms);
 }
+#include "ApexHangWatch.h"   // APEX 0.4.8.3: apexHangSection (no-op outside APEX builds)
 const char*   g_ui_stall_tag = "";     // slowest section of the current UITask::loop pass
 uint16_t      g_ui_stall_max = 0;
 static const char*  s_ui_cp_tag = "";
@@ -90353,6 +90385,7 @@ static inline void uiCp(const char* next) {
   if (dt > g_ui_stall_max) { g_ui_stall_max = (uint16_t)(dt > 65535 ? 65535 : dt); g_ui_stall_tag = s_ui_cp_tag; }
   s_ui_cp_tag = next;
   s_ui_cp_t0  = nowms;
+  apexHangSection(next);   // APEX 0.4.8.3: a hang names the section it was stuck in
 }
 
 #if CAP_SD || defined(TLORA_PAGER)
@@ -91926,8 +91959,10 @@ void UITask::loop() {
   }
 #endif
 #if CAP_SD || defined(TLORA_PAGER)
+  uiCp("ui:sdhealth");
   sdHealthTick();   // wedge detect + remount, driven by writer-flagged failures (any task)
 #if CAP_CITY_LOCATOR
+  uiCp("ui:city");
   cityLocatorTick(now);   // "Now in <city>" from the GPS fix + /cities.bin
 #endif
   // microSD insert/remove detection — only while the file manager is open, so
@@ -92618,9 +92653,11 @@ void UITask::loop() {
 #if defined(HAS_TDECK_GT911)
   refreshSleepDiag(now);     // live sleep counters on the Lock settings panel
 #endif
+  uiCp("ui:wifiscan");
   wifiScanService();          // draw Wi-Fi scan results when the worker finishes
   ctDeleteServiceTick();      // chunked contacts bulk-delete (advances the progress bar)
 #if CAP_CONTACT_PURGE
+  uiCp("ui:ctpurge");
   contactPurgeService();      // Settings > Contact Management: remove old contacts (#719)
 #endif
 

@@ -235,9 +235,11 @@ static bool apexChatFoot(const UITask::UIMessage& m, bool channel_mode, char* te
     if (reps > 0) {
       if (dots) *dots = (uint8_t)(reps > 5 ? 5 : reps);
       if (fg) *fg = COLOR_GLOW;
-      snprintf(text, cap, "Repeated %ux, no channel ACK%s%s", (unsigned)reps, sep, ts ? ts : "");
+      // 0.4.8.3: what was really heard. A channel has no ACK in MeshCore; the repeats are the echoes
+      // of our own packet heard back from repeaters (display only: packets, ACKs, routing unchanged).
+      snprintf(text, cap, "Repeated \xC3\x97%u%s%s", (unsigned)reps, sep, ts ? ts : "");
     } else {
-      snprintf(text, cap, "Sent, no channel ACK%s%s", sep, ts ? ts : "");
+      snprintf(text, cap, "Sent \xC2\xB7 no repeat heard yet%s%s", sep, ts ? ts : "");
     }
     return true;
   }

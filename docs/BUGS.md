@@ -9,6 +9,43 @@ Status words:
 - **open**: not fixed yet.
 - **confirmed**: checked on the T-Deck by Hugo.
 
+## Found in the 0.4.8.1 field test (18 Dec 2026), in 0.4.8.3
+
+> **Release gate:** 0.4.8.3 goes up as TEST after a short robot run (10 min monkey, 2 min walk per condition,
+> plus the 12-hour soak). Before it becomes the default: the full 30-minute robot run and Hugo's 3-hour device check.
+
+### B26. The T-Deck hangs and restarts itself about every 2 hours — open (instrumented)
+- **Seen:** SD error log `loop r-1 e116 ETIMEDOUT @0KB 0/0 #0 heap 32K/23K` at 2 h, 4 h and 6 h: the hang
+  watchdog (0.4.8) found the loop task stuck for 45 s and restarted it. The heap figures are from 8 s after
+  the restart (when the line is written), not from the hang.
+- **Cause:** not found yet. The watchdog only knew the phase "loop": no periodic job was named. Checked in code
+  and not a 2-hour timer: adverts (off by default), contact purge (hourly), RTC re-sync (hourly), GPS time sync
+  (30 min), version check (6 h), Wi-Fi rejoin (10/30 s), the channels "heard" ageing (2 h, but only when the
+  list is open). 12 hours of timers in the simulator (soak-12h) showed no stall and no memory growth.
+- **0.4.8.3:** every loop section (19 UI checkpoints, Wi-Fi, mesh, MQTT, sensors, sleep) and every periodic job
+  (APEX download, team, card test, USB, SD log save, contacts save, sync history, advert...) names itself, so the
+  hang report says "job @section". A crash report is written to /APEX/reports by itself (B28).
+- **Next:** the report or core dump from the T-Deck names the job; fix that job.
+- **Test:** robot soak-12h (12 device hours at x120: loop beats, memory); hardware: on for 3 hours.
+
+### B27. Locate zoom: Medium and Far do nothing — fixed
+- **Cause:** the setting saved the choice but never redrew the row, so it kept showing Close.
+- **Fix:** the row shows the pick and a toast confirms it; Close/Medium/Far follow the zoom rule (B29).
+- **Test:** test_apex_v0483 (Locate zoom table); hardware: Settings > Offline maps > Locate zoom, then Locate.
+
+### B28. Crash reports to the SD card by themselves — new
+- /APEX/reports/<date-time>-<version>/summary.txt + core.elf, newest 10 kept, background task, 20 s deadline.
+- **Test:** test_apex_v0483 (folder names, keep 10, summary text, cut buffers).
+
+### B29. Zoom rule: never enlarged tiles (Hugo's decision) — fixed
+- Max zoom = the deepest installed pack covering the centre (state 14, county 16, city 17), else 7. + dimmed at the
+  limit with a one-time hint; no "Detail limit: enlarged" badge; panning past a pack's edge steps back.
+- **Test:** test_apex_v0483 (state only, state + county, no pack, pan across an edge); robot: FAIL if any render
+  is above the available zoom or draws an enlarged tile.
+
+### B30. Channel status said "no channel ACK" — fixed
+- "Sent · no repeat heard yet", then "Repeated ×N" (display only; packet format, ACK, routing unchanged).
+
 ## Found in the 0.4.8 field test (17 Dec 2026), fixed in 0.4.8.1
 
 > **Release gate:** 0.4.8.1 was published as TEST after a short robot run (10 min monkey, 2 min walk per

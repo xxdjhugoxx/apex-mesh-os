@@ -17,19 +17,18 @@ static int g_fail = 0, g_pass = 0;
 using namespace apexux;
 
 static void testZoomCap() {
-  CHECK(zoomCap(13) == 19);          // inside Florida (z13 pack): to 19, enlarged
-  CHECK(zoomCap(16) == 19);          // a county pack
+  // 0.4.8.3 zoom rule replaced "to 19, enlarged": see test_apex_v0483.cpp for the full rule.
+  CHECK(zoomCap(13) == 13);          // inside Florida (z13 pack): its own depth, never enlarged
+  CHECK(zoomCap(16) == 16);          // a county pack
   CHECK(zoomCap(7) == 7);            // only the overview here: stop at 7
-  CHECK(zoomCap(0) == 19);           // nothing installed: no limit (the pattern shows)
+  CHECK(zoomCap(0) == 7);            // nothing installed here: the overview's 7
   const uint32_t l13 = zoomLevels(13), l7 = zoomLevels(7);
-  CHECK((l13 >> 19) & 1u);
-  CHECK(!((l13 >> 20) & 1u));
+  CHECK((l13 >> 13) & 1u);
+  CHECK(!((l13 >> 14) & 1u));
   CHECK(!((l13 >> 2) & 1u));         // never below the UI's minimum (3)
   CHECK((l13 >> 3) & 1u);
   CHECK((l7 >> 7) & 1u);
   CHECK(!((l7 >> 8) & 1u));
-  CHECK(pastDetail(14, 13) && pastDetail(19, 13));
-  CHECK(!pastDetail(13, 13) && !pastDetail(6, 7) && !pastDetail(12, 0));
 }
 
 static void testOverzoom() {
@@ -38,15 +37,8 @@ static void testOverzoom() {
   MapOverzoom::Source s;
   CHECK(MapOverzoom::ancestor(19, 141000, 220000, 6, s));
   CHECK(s.z == 13 && s.side == 4);
-  CHECK(overzoomSourceOk(19, 13));
-  CHECK(overzoomSourceOk(14, 13));
-  CHECK(overzoomSourceOk(7, 5));       // inside the overview's own levels: fine
-  CHECK(!overzoomSourceOk(8, 7));      // past z7 never from the overview: the light pattern
-  CHECK(!overzoomSourceOk(12, 7));
-  CHECK(!overzoomSourceOk(13, 13));    // not itself
-  CHECK(overzoomFirstDepth(19, 13) == 6);
-  CHECK(overzoomFirstDepth(15, 13) == 2);
-  CHECK(overzoomFirstDepth(10, 7) == 1);
+  // 0.4.8.3 zoom rule: APEX never draws enlarged tiles (the ancestor maths above stays for upstream).
+  CHECK(!overzoomSourceOk(19, 13) && !overzoomSourceOk(14, 13) && !overzoomSourceOk(7, 5) && !overzoomSourceOk(12, 7));
   // A z13 tile cut into 4x4 squares and blown up 64x: 256 / 4 squares per side, each one pixel.
   static uint16_t tile[256 * 256], sq[16];
   for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) tile[y * 256 + x] = (uint16_t)(x << 8 | y);
@@ -68,17 +60,14 @@ static void testOverviewOrder() {
 }
 
 static void testLocateZoom() {
-  CHECK(locateZoom(kClose, 13) == 15);   // Florida z13: street level, 4x enlarged at most
-  CHECK(locateZoom(kClose, 16) == 18);   // a county pack
-  CHECK(locateZoom(kClose, 18) == 19);   // never past 19
-  CHECK(locateZoom(kMedium, 13) == 14);
-  CHECK(locateZoom(kMedium, 14) == 14);
-  CHECK(locateZoom(kMedium, 16) == 15);
-  CHECK(locateZoom(kFar, 13) == 11);
+  // 0.4.8.3: capped by the zoom rule, never enlarged (the full table is in test_apex_v0483.cpp).
+  CHECK(locateZoom(kClose, 13) == 13);
+  CHECK(locateZoom(kClose, 16) == 16);
+  CHECK(locateZoom(kMedium, 16) == 13);
   CHECK(locateZoom(kFar, 16) == 11);
   CHECK(locateZoom(kClose, 7) == 7);     // only the overview there: never past it
   CHECK(locateZoom(kFar, 7) == 7);
-  CHECK(locateZoom(kClose, 0) == 16);    // nothing installed: street level (the pattern shows)
+  CHECK(locateZoom(kClose, 0) == 7);     // nothing installed here: the overview's 7
   CHECK(!strcmp(locateZoomName(kClose), "Close") && !strcmp(locateZoomName(kFar), "Far"));
 }
 

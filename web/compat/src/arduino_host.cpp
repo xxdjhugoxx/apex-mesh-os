@@ -26,14 +26,25 @@ using Clock = std::chrono::steady_clock;
 const Clock::time_point g_boot = Clock::now();
 }
 
+// APEX 0.4.8.3: APEX_SIM_TIME_SCALE=N runs the firmware's clocks (millis, micros, esp_timer) N times
+// faster than real time, so the robot can live through 12 hours of timers in minutes. Real time
+// (wadaRealMillis) still paces the robot's taps and measures the loop's beats.
+static int64_t simTimeScale() {
+  static const int64_t k = [] { const char* e = getenv("APEX_SIM_TIME_SCALE"); const long v = e ? atol(e) : 1; return (int64_t)(v >= 1 && v <= 10000 ? v : 1); }();
+  return k;
+}
+static int64_t realMicros() {
+  return (int64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - g_boot).count();
+}
+extern "C" unsigned long wadaRealMillis(void) { return (unsigned long)(uint32_t)(realMicros() / 1000); }
 extern "C" unsigned long millis(void) {
-  return (unsigned long)(uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - g_boot).count();
+  return (unsigned long)(uint32_t)(realMicros() * simTimeScale() / 1000);
 }
 extern "C" unsigned long micros(void) {
-  return (unsigned long)(uint32_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - g_boot).count();
+  return (unsigned long)(uint32_t)(realMicros() * simTimeScale());
 }
 extern "C" int64_t esp_timer_get_time(void) {
-  return (int64_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - g_boot).count();
+  return realMicros() * simTimeScale();
 }
 #if defined(WADA_NO_THREADS)
 // One thread (compat/src/freertos_coop.cpp): a task's delay yields to the others; the UI

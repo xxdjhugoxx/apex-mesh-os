@@ -1958,7 +1958,7 @@ void loop() {
   extern void stallLog(const char* tag, uint32_t dur_ms);
   extern const char* g_ui_stall_tag;
   extern uint16_t    g_ui_stall_max;
-#define STALL_SCOPE(tag, call) { uint32_t _st0 = millis(); call; uint32_t _sdt = millis() - _st0; if (_sdt >= 200) stallLog(tag, _sdt); }
+#define STALL_SCOPE(tag, call) { apexHangSection(tag); uint32_t _st0 = millis(); call; uint32_t _sdt = millis() - _st0; if (_sdt >= 200) stallLog(tag, _sdt); }
   { uint32_t _ui0 = millis();
     ui_task.loop();
     uint32_t _uidt = millis() - _ui0;
@@ -1968,6 +1968,7 @@ void loop() {
 #ifdef MULTI_TRANSPORT_COMPANION
 #ifdef DISPLAY_CLASS
   uint32_t _wf0 = millis();   // beta_31 tracer: time the whole Wi-Fi state machine + SNTP span
+  apexHangSection("wifi-sm");   // APEX 0.4.8.3
 #endif
   static bool wifi_started = false;
   static uint32_t last_wifi_retry_ms = 0;

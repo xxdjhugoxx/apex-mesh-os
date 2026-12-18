@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Backtraces of every task in an ESP32-S3 core dump (ELF format), without gdb.
-Usage: coredump-bt.py <coredump: raw partition dump or core ELF> <firmware.elf> [addr2line]
+Usage: coredump-bt.py <coredump: raw partition dump, core ELF, or a report folder> <firmware.elf> [addr2line]
+A report folder is one the T-Deck wrote by itself (0.4.8.3+): /APEX/reports/<date-time>-<version>/ with
+summary.txt and core.elf; the summary is printed first.
 Reads the per-task NT_PRSTATUS notes (pc, ps, ..., a0..a15), unwinds the windowed-ABI stack the way
 esp_backtrace does (caller pc = a0, caller sp = [sp-12], caller a0 = [sp-16]) through the dumped
 memory, and names each pc with addr2line."""
-import struct, subprocess, sys
+import os, struct, subprocess, sys
 
 def load(path):
     b = open(path, 'rb').read()
@@ -12,7 +14,15 @@ def load(path):
     if i < 0: sys.exit('no ELF in ' + path)
     return b[i:]
 
-core = load(sys.argv[1]); exe = sys.argv[2]
+if len(sys.argv) < 3: sys.exit(__doc__)
+src = sys.argv[1]
+if os.path.isdir(src):   # a report folder from the SD card
+    summ = os.path.join(src, 'summary.txt')
+    if os.path.exists(summ):
+        print(open(summ, encoding='utf-8', errors='replace').read().rstrip()); print('-' * 60)
+    src = os.path.join(src, 'core.elf')
+    if not os.path.exists(src): sys.exit('no core.elf in that report (the summary above is all there is)')
+core = load(src); exe = sys.argv[2]
 a2l = sys.argv[3] if len(sys.argv) > 3 else 'xtensa-esp32s3-elf-addr2line'
 e_phoff, = struct.unpack_from('<I', core, 28)
 e_phentsize, e_phnum = struct.unpack_from('<HH', core, 42)
