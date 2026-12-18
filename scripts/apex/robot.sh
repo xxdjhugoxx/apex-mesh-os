@@ -14,6 +14,10 @@ while [ $# -gt 0 ]; do case "$1" in
   --only) ONLY="$2"; shift 2;; --out) OUT="$2"; shift 2;; *) echo "unknown $1"; exit 2;; esac; done
 BIN="$WEB/build-small/wadamesh-host"
 [ -x "$BIN" ] || { echo "no simulator: build web/build-small first"; exit 2; }
+# 2026-12-19: the build machine filled its disk (232 GB, 100 %). A long job needs room: refuse under 20 GB free.
+FREE_GB=$(df -P -BG "$ROOT" | awk 'NR==2{gsub("G","",$4); print $4}')
+if [ "${FREE_GB:-0}" -lt "${APEX_MIN_FREE_GB:-20}" ] && [ "${APEX_DISK_OK:-0}" != 1 ]; then
+  echo "only ${FREE_GB} GB free on the disk (need ${APEX_MIN_FREE_GB:-20}): free space first (APEX_DISK_OK=1 overrides)"; exit 3; fi
 OUT="$(realpath -m -- "${OUT:?}")"
 case "$OUT" in /|/home|/home/*/|"$HOME"|"$ROOT"|"$ROOT"/*) echo "refusing to use $OUT"; exit 2;; esac
 mkdir -p -- "$OUT"; rm -f -- "${OUT:?}"/*.log "${OUT:?}"/*.res
@@ -94,4 +98,12 @@ printf '%s\n' "${LIST[@]}" | xargs -P "$JOBS" -I{} bash -c 'run_one {}'
 cat "$OUT/summary.txt"
 echo "--- WARN (for review)"; grep -h "^\[robot\] WARN" "$OUT"/*.log | sort | uniq -c | sort -rn | head -40
 echo "--- FAIL"; grep -h "^\[robot\] FAIL" "$OUT"/*.log | sort | uniq -c | sort -rn | head -40
+# 2026-12-19: keep the disk small. A passing run keeps its .res and the summary (and the simulator copy,
+# which release.sh compares to reuse a run); its log and data folder go. A FAILED run keeps everything.
+for res in "$OUT"/*.res; do
+  grep -q " PASS " "$res" || continue
+  b="$(basename -- "$res" .res)"; c="${b%-*}"; m="${b##*-}"
+  rm -f -- "${OUT:?}/${b:?}.log"
+  rm -rf -- "${OUT:?}/data-${c:?}-${m:?}"
+done
 ! grep -q " FAIL " "$OUT"/*.res
