@@ -20805,6 +20805,16 @@ static void timeOffsetPlusCb(lv_event_t* e)  { if (lv_event_get_code(e) == LV_EV
 static lv_obj_t* s_tz_btn_lbl = nullptr;   // Device-modal button caption (current zone)
 static lv_obj_t* s_tz_picker  = nullptr;   // picker overlay (singleton)
 
+// 0.4.8.1 (robot, ASan): these labels live on the Time page; the time-zone picker can outlive it (opened from the
+// banner or the wizard), and wrote into a freed label. Each pointer is cleared when its label is deleted.
+static void nullPtrOnDeleteCb(lv_event_t* e) {
+  lv_obj_t** slot = (lv_obj_t**)lv_event_get_user_data(e);
+  if (slot && *slot == lv_event_get_target(e)) *slot = nullptr;
+}
+static void trackLabel(lv_obj_t** slot, lv_obj_t* lbl) {
+  *slot = lbl;
+  if (lbl) lv_obj_add_event_cb(lbl, nullPtrOnDeleteCb, LV_EVENT_DELETE, slot);
+}
 static void tzBtnLabelRefresh() {
   if (s_tz_btn_lbl) lv_label_set_text(s_tz_btn_lbl, touchPrefsTimezoneLabel(touchPrefsGetTimezone()));
 }
@@ -21939,9 +21949,9 @@ static void buildClockPage() {
   {
     lv_obj_t* c = setCard("Time zone");
     lv_obj_t* r = setActionRow(c, UI_ICON_GLOBE, "Time zone", touchPrefsTimezoneLabel(touchPrefsGetTimezone()), openTimezoneCb);
-    s_tz_btn_lbl = (lv_obj_t*)lv_obj_get_user_data(r);
-    s_time_offset_lbl = setStepperRow(c, "Custom UTC offset", "Used only when the time zone is Custom (UTC offset).",
-                                      "-1 h", "+1 h", timeOffsetMinusCb, timeOffsetPlusCb, nullptr, nullptr);
+    trackLabel(&s_tz_btn_lbl, (lv_obj_t*)lv_obj_get_user_data(r));
+    trackLabel(&s_time_offset_lbl, setStepperRow(c, "Custom UTC offset", "Used only when the time zone is Custom (UTC offset).",
+                                      "-1 h", "+1 h", timeOffsetMinusCb, timeOffsetPlusCb, nullptr, nullptr));
     timeOffsetLabelRefresh();
 #if defined(ESP32)
     setSwitchRow(c, "12-hour clock", nullptr, touchPrefsGetClock12h(), clock12hToggleCb);
