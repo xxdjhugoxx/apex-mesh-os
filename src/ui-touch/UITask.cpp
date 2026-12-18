@@ -9640,6 +9640,16 @@ static void shareMyContactBtnCb(lv_event_t* e);
 static void openShareMyContactPopup();
 static void refreshMapInfoLabel();
 static void renderMapTiles();
+// A zoom step keeps the previous zoom's tiles, scaled, under the new ones until they are in (no blank flash).
+// Upstream did this on the Pager only; APEX 0.4.8.2 turns it on for the T-Deck too (Hugo: "flashes blue and white").
+#if defined(TLORA_PAGER) || APEX_EXTRAS
+#define MAP_ZOOM_BACKDROP 1
+#else
+#define MAP_ZOOM_BACKDROP 0
+#endif
+#if MAP_ZOOM_BACKDROP
+static void mapZoomPreview();
+#endif
 static void renderMapMarkers();
 static void freeMapTiles();
 static void mapNoteStorageChanged();   // tile storage appeared/vanished: adopt, invalidate, re-render
@@ -42833,13 +42843,25 @@ static void renderMapTiles() {
   const bool fetch_can_fill = mapTileFetchCanFill();
 #endif
 
+#if MAP_ZOOM_BACKDROP
+  // The old tiles only make a sensible backdrop when the centre stayed put (a zoom step). After a jump
+  // (Go to, Locate) they would show the wrong place: dropped as before.
+  static double s_bd_lat = 0, s_bd_lon = 0;
+  const bool backdrop_ok = s_bd_lat == s_map_center_lat && s_bd_lon == s_map_center_lon;
+  s_bd_lat = s_map_center_lat; s_bd_lon = s_map_center_lon;
+  if (backdrop_ok) mapZoomPreview();   // scale them to the new zoom around the centre (no-op if already scaled)
+#endif
   // Pass 1 — keep matching slots, RELEASE non-matching ones (keep their 128 KB
   // buffer for reuse below — see releaseMapTileSlot; freeing per-render is what
   // fragmented PSRAM).
   for (int _ti = 0; _ti < k_map_visible_tiles_max; ++_ti) { MapTile& t = s_map_tiles[_ti];
     if (!t.in_use) continue;
-#if defined(TLORA_PAGER)
-    if (t.z != s_map_zoom) continue;   // kept (scaled) under the new tiles until pass 2 is done
+#if MAP_ZOOM_BACKDROP
+    if (t.z != s_map_zoom) {   // kept (scaled) under the new tiles until pass 2 is done; not after a jump
+      const int d = (int)s_map_zoom - (int)t.z;
+      if (!backdrop_ok || d > 2 || d < -2) releaseMapTileSlot(t);
+      continue;
+    }
 #else
     if (t.z != s_map_zoom) { releaseMapTileSlot(t); continue; }
 #endif
@@ -43007,7 +43029,7 @@ static void renderMapTiles() {
     // each other (grid), so their relative order doesn't matter; what
     // matters is that ALL tiles stay below ALL markers.
     lv_obj_move_background(dst->img);
-#if defined(TLORA_PAGER)
+#if MAP_ZOOM_BACKDROP
     // The previous zoom's tiles stay as a backdrop until this pass is done: sink
     // them below the new tile, so it paints over them.
     for (int _oi = 0; _oi < k_map_visible_tiles_max; ++_oi) {
@@ -43050,7 +43072,7 @@ static void renderMapTiles() {
     vTaskDelay(1);
   }
 
-#if defined(TLORA_PAGER)
+#if MAP_ZOOM_BACKDROP
   // Pass 2 is done: drop the previous zoom's backdrop tiles.
   for (int _ti = 0; _ti < k_map_visible_tiles_max; ++_ti) {
     MapTile& t = s_map_tiles[_ti];
@@ -46016,8 +46038,8 @@ static void mapZoomValFlash() {
   if (s_map_zoomval_hide) lv_timer_set_repeat_count(s_map_zoomval_hide, 1);
 }
 
-#if defined(TLORA_PAGER)
-// Zooming on the Pager: every detent used to run a full renderMapTiles() (SD read
+#if MAP_ZOOM_BACKDROP
+// Zooming on the Pager (and APEX's T-Deck): every detent used to run a full renderMapTiles() (SD read
 // + JPEG decode of every visible tile, with the old tiles thrown away first), so
 // turning the knob a few clicks stalled the UI for seconds and flashed black.
 // Now a step only scales the tiles already on screen around the centre (a live
@@ -46103,7 +46125,7 @@ static void mapZoomStep(bool zoom_in) {
 #if APEX_EXTRAS
   apexFollowManual();   // 0.4.6: a zoom by hand ends Follow (Re-center brings it back)
 #endif
-#if defined(TLORA_PAGER)
+#if MAP_ZOOM_BACKDROP
   mapZoomDeferred();   // preview now, render once the zooming stops
 #else
 #if defined(ESP32)

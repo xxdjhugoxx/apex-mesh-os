@@ -566,7 +566,9 @@ static void apexTzBannerMap() {
   const bool want = tab && apexTzNeedsChoice();
   if (s_ax_map_tz && (!want || lv_obj_get_parent(s_ax_map_tz) != tab)) { lv_obj_del(s_ax_map_tz); s_ax_map_tz = nullptr; }
   if (!want || s_ax_map_tz) return;
-  s_ax_map_tz = apexTzBannerMake(tab, LV_MIN((lv_coord_t)(lv_obj_get_width(tab) - 16), (lv_coord_t)260));
+  // 0.4.8.2: a small pill at the bottom, between the zoom buttons and the count (it sat over the middle).
+  s_ax_map_tz = apexTzBannerMake(tab, LV_SIZE_CONTENT);
+  lv_label_set_text(lv_obj_get_child(s_ax_map_tz, 0), LV_SYMBOL_WARNING " Set time zone");
   lv_obj_add_flag(s_ax_map_tz, LV_OBJ_FLAG_FLOATING);
   lv_obj_align(s_ax_map_tz, LV_ALIGN_BOTTOM_MID, 0, -24);
   lv_obj_add_event_cb(s_ax_map_tz, apexTzBannerTapCb, LV_EVENT_CLICKED, nullptr);

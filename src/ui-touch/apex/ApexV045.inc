@@ -333,6 +333,58 @@ static void apexPinsDraw(lv_obj_t* parent, double cwx, double cwy) {
   }
 }
 
+// ---- 0.4.8.2: which maps are on the card, when zoomed out ----
+// Hugo (field): zoomed out to the whole USA everything was the same gray (the overview), so there was no telling
+// which states were on the card. At zoom 6 and out each installed map is a teal box (its pack's bounds) with its
+// name; the map works the same underneath (the boxes take no touches).
+static constexpr int kAxCovMax = kAxMapRegMax;
+static lv_obj_t* s_ax_cov_mk[kAxCovMax * 2] = {};
+static constexpr uint8_t kAxCovMaxZoom = 6;   // USA / several states in view; closer in, the map itself shows
+static void apexCoverageDraw(lv_obj_t* parent, double cwx, double cwy) {
+  for (auto& o : s_ax_cov_mk) { if (o && lv_obj_is_valid(o)) lv_obj_del(o); o = nullptr; }
+  if (!parent || s_map_zoom > kAxCovMaxZoom) return;
+  static ApexMapRegion r[kAxCovMax];
+  const int n = apexMapRegions(r, kAxCovMax);
+  for (int i = 0; i < n; ++i) {
+    double x0, y0, x1, y1;
+    latLonToWorldPx(r[i].box.n, r[i].box.w, s_map_zoom, &x0, &y0);   // top-left
+    latLonToWorldPx(r[i].box.s, r[i].box.e, s_map_zoom, &x1, &y1);   // bottom-right
+    int sx = (int)(x0 - cwx + k_map_canvas_w / 2), sy = (int)(y0 - cwy + k_map_canvas_h / 2);
+    int w = (int)(x1 - x0), h = (int)(y1 - y0);
+    if (w < 4 || h < 4 || sx + w < 0 || sy + h < 0 || sx > k_map_canvas_w || sy > k_map_canvas_h) continue;
+    // Keep the box inside a few px of the screen: LVGL coordinates stay small, the border stays visible.
+    const int L = LV_MAX(sx, -4), T = LV_MAX(sy, -4);
+    const int R = LV_MIN(sx + w, k_map_canvas_w + 4), B = LV_MIN(sy + h, k_map_canvas_h + 4);
+    lv_obj_t* o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, L, T);
+    lv_obj_set_size(o, R - L, B - T);
+    lv_obj_set_style_bg_color(o, lv_color_hex(0x14B8A6), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(o, s_map_zoom <= 5 ? LV_OPA_20 : LV_OPA_TRANSP, LV_PART_MAIN);   // a state filling the view: outline only
+    lv_obj_set_style_border_color(o, lv_color_hex(0x0D9488), LV_PART_MAIN);
+    lv_obj_set_style_border_width(o, 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(o, 3, LV_PART_MAIN);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    s_ax_cov_mk[i * 2] = o;
+    if (R - L < 36 || B - T < 16) continue;   // too small for its name
+    char nm[44];
+    snprintf(nm, sizeof nm, "%s", r[i].name);
+    if (char* p = strstr(nm, " (")) *p = 0;   // "Florida (state)" -> "Florida"
+    lv_obj_t* l = lv_label_create(parent);
+    lv_label_set_text_fmt(l, LV_SYMBOL_OK " %s", nm);
+    lv_obj_set_style_text_font(l, &g_font_12, LV_PART_MAIN);
+    lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(l, lv_color_hex(0x0D9488), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(l, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(l, 3, LV_PART_MAIN);
+    lv_obj_set_style_radius(l, 3, LV_PART_MAIN);
+    lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(l, LV_MAX(L, 0) + 3, LV_MAX(T, 0) + 3);
+    s_ax_cov_mk[i * 2 + 1] = l;
+  }
+}
+
 // ---- on the map: the GPS chip, "Mark me here", "Go to" ----
 static lv_obj_t* s_ax_gps_chip = nullptr;
 static lv_obj_t* s_ax_mark_btn = nullptr;
@@ -354,41 +406,49 @@ static lv_obj_t* apexMapPill(lv_obj_t* parent, const char* text, lv_event_cb_t c
   lv_obj_center(l);
   return b;
 }
+// 0.4.8.2 (Hugo, field): the "Go to" / "Mark me here" pills and the long "No GPS - map works, tap to mark your
+// spot" chip filled the middle of the map. Now two small squares in the top-left corner, like the right-hand
+// column; "Mark me here" gets an amber ring while there is no GPS fix (the bottom line says "GPS 0/0").
+static lv_obj_t* apexMapSquare(lv_obj_t* parent, const char* sym, lv_event_cb_t cb) {
+  lv_obj_t* b = lv_btn_create(parent);
+  styleButton(b);
+  lv_obj_set_style_bg_color(b, lv_color_hex(0x0B1118), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(b, LV_OPA_80, LV_PART_MAIN);
+  lv_obj_set_style_radius(b, 8, LV_PART_MAIN);
+  lv_obj_set_style_pad_all(b, 0, LV_PART_MAIN);
+  lv_obj_set_size(b, 32, 32);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* l = lv_label_create(b);
+  lv_label_set_text(l, sym);
+  lv_obj_set_style_text_font(l, &g_font_16, LV_PART_MAIN);
+  lv_obj_set_style_text_color(l, lv_color_hex(0xE6EDF3), LV_PART_MAIN);
+  lv_obj_center(l);
+  return b;
+}
 static void apexMapControls(lv_obj_t* parent) {
   if (!parent) return;
   for (lv_obj_t** o : {&s_ax_gps_chip, &s_ax_mark_btn, &s_ax_goto_btn})
     if (*o && (!lv_obj_is_valid(*o) || lv_obj_get_parent(*o) != parent)) { if (lv_obj_is_valid(*o)) lv_obj_del(*o); *o = nullptr; }
   const bool live = apexGpsLive();
   if (!s_ax_goto_btn) {
-    s_ax_goto_btn = apexMapPill(parent, LV_SYMBOL_LIST "  Go to", apexGoToCb, 0x0B1118, 0xE6EDF3);
-    s_ax_mark_btn = apexMapPill(parent, LV_SYMBOL_HOME "  Mark me here", apexMarkHereCb, 0x0B1118, 0xE6EDF3);
-    s_ax_gps_chip = apexMapPill(parent, "", apexMarkHereCb, 0x3A2A06, 0xFCD34D);
+    s_ax_goto_btn = apexMapSquare(parent, LV_SYMBOL_LIST, apexGoToCb);
+    s_ax_mark_btn = apexMapSquare(parent, LV_SYMBOL_HOME, apexMarkHereCb);
+    navSetTip(s_ax_goto_btn, "Go to", "My mark, last fix, your maps, pins");
+    navSetTip(s_ax_mark_btn, "Mark me here", "No GPS? Set your spot by hand");
     navMarkDirty();
   }
+  if (s_ax_gps_chip) lv_obj_add_flag(s_ax_gps_chip, LV_OBJ_FLAG_HIDDEN);   // gone in 0.4.8.2 (kept null)
   const lv_coord_t top = STATUSBAR_H + 4;
   lv_obj_set_pos(s_ax_goto_btn, 4, top);
-  lv_obj_set_pos(s_ax_mark_btn, 4, top + 28);
-  if (live) {
-    lv_obj_add_flag(s_ax_gps_chip, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_ax_mark_btn, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    lv_obj_clear_flag(s_ax_mark_btn, LV_OBJ_FLAG_HIDDEN);
-    char t[64];
-#if CAP_GPS
-    const ApexGpsNow g = apexGpsNow();
-    if (g.st == apexgps::kOff) snprintf(t, sizeof t, "GPS off - map works, tap to mark your spot");
-    else snprintf(t, sizeof t, "No GPS - map works, tap to mark your spot");
-#else
-    snprintf(t, sizeof t, "No GPS - map works, tap to mark your spot");
-#endif
-    lv_label_set_text(lv_obj_get_child(s_ax_gps_chip, 0), t);
-    lv_obj_set_pos(s_ax_gps_chip, 4, top + 56);
-    lv_obj_clear_flag(s_ax_gps_chip, LV_OBJ_FLAG_HIDDEN);
-  }
+  lv_obj_set_pos(s_ax_mark_btn, 4, top + 36);
+  if (live) lv_obj_add_flag(s_ax_mark_btn, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_clear_flag(s_ax_mark_btn, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_set_style_border_color(s_ax_mark_btn, lv_color_hex(0xFCD34D), LV_PART_MAIN);
+  lv_obj_set_style_border_width(s_ax_mark_btn, live ? 0 : 2, LV_PART_MAIN);
   const bool pick = s_map_pick_active;   // the Set / Cancel bar is up: keep the map clear
-  for (lv_obj_t* o : {s_ax_goto_btn, s_ax_mark_btn, s_ax_gps_chip}) if (pick) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+  for (lv_obj_t* o : {s_ax_goto_btn, s_ax_mark_btn}) if (pick) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
   if (!pick) lv_obj_clear_flag(s_ax_goto_btn, LV_OBJ_FLAG_HIDDEN);
-  for (lv_obj_t* o : {s_ax_goto_btn, s_ax_mark_btn, s_ax_gps_chip}) lv_obj_move_foreground(o);
+  for (lv_obj_t* o : {s_ax_goto_btn, s_ax_mark_btn}) lv_obj_move_foreground(o);
   apexMapControls6(parent);   // 0.4.6: zoom bottom-left, Re-center bottom-right
 }
 
@@ -434,6 +494,7 @@ static bool apexV045SimOpen(const char* pg) {
   s_map_view_inited = false;
   goToTab(MAP_TAB_INDEX);
   if (!strcmp(pg, "map-nogps-out")) apexMapGoTo(apexmap::kUsaLat, apexmap::kUsaLon, 4);
+  if (!strcmp(pg, "map-nogps-se")) apexMapGoTo(31.0, -84.0, 5);   // 0.4.8.2: the Southeast, Florida's box
   if (!strcmp(pg, "map-nogps-pan")) apexMapGoTo(28.5383, -81.3792, 12);   // downtown Orlando
   if (!strcmp(pg, "map-mark")) { apexMapGoTo(28.5383, -81.3792, 13); apexMarkHereStart(); }
   if (!strcmp(pg, "map-goto")) apexGoToOpen();

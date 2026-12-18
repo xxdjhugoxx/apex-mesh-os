@@ -105,6 +105,7 @@ static int apexMapChooseView();               // sets the map centre/zoom; never
 static void apexMarkSet(double lat, double lon, bool from_profile);
 static void apexMapControls(lv_obj_t* parent);
 static void apexPinsDraw(lv_obj_t* parent, double cwx, double cwy);
+static void apexCoverageDraw(lv_obj_t* parent, double cwx, double cwy);   // 0.4.8.2
 static void apexLongPressMenu();
 static void apexLastRegionSet(const char* id);
 static void apexV045Tick();
