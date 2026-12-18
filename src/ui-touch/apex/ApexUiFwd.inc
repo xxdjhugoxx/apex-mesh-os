@@ -24,7 +24,7 @@ struct ApexPmLock {
 #include "../../helpers/ApexTimeSource.h"
 
 #ifndef APEX_VERSION
-#define APEX_VERSION "0.4.8.2"
+#define APEX_VERSION "0.4.8.3"
 #endif
 #ifndef APEX_WADA_BASE
 #define APEX_WADA_BASE "beta_112"
