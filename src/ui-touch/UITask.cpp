@@ -16161,8 +16161,18 @@ static void taDeletePreviousGrapheme(lv_obj_t* ta) {
 static lv_obj_t* s_txtmenu    = nullptr;
 static lv_obj_t* s_txtmenu_ta = nullptr;
 
+// The field under the edit menu can be deleted while the menu is open (a screen
+// rebuilt behind it, e.g. safe mode's): forget it, so a tap on a menu cell never
+// reads the deleted field (robot, ASan heap-use-after-free in txtMenuCellCb).
+static void txtMenuTaDeleted(lv_event_t* e) {
+  if (lv_event_get_target(e) != s_txtmenu_ta) return;
+  s_txtmenu_ta = nullptr;
+  lv_async_call([](void*) { txtMenuHide(); }, nullptr);
+}
+
 static void txtMenuHide() {
   if (s_txtmenu) { popupClose(&s_txtmenu); }
+  if (s_txtmenu_ta) lv_obj_remove_event_cb(s_txtmenu_ta, txtMenuTaDeleted);
   s_txtmenu_ta = nullptr;
 }
 
@@ -16246,6 +16256,7 @@ static void txtMenuShow(lv_obj_t* ta) {
   txtMenuHide();
   if (!ta) return;
   s_txtmenu_ta = ta;
+  lv_obj_add_event_cb(ta, txtMenuTaDeleted, LV_EVENT_DELETE, nullptr);   // removed again in txtMenuHide
   static const char* const kLabels[] = { "Cut", "Copy", "Paste", "All", "Sym", "Emoji", LV_SYMBOL_KEYBOARD };
   // While an external keyboard types, a keyboard cell leads the row: the only way
   // to bring the on-screen keys up under it (#715).
