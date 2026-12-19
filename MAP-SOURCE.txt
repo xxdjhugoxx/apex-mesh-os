@@ -1,0 +1,9 @@
+us-states.svg (the clickable map in step 5 of the installer)
+
+Source: US Census Bureau, Cartographic Boundary Files 2023, cb_2023_us_state_20m
+https://www2.census.gov/geo/tiger/GENZ2023/kml/cb_2023_us_state_20m.zip
+License: public domain. Works of the US federal government are not subject to copyright (17 U.S.C. 105);
+no license terms and no attribution requirement. We credit the Census Bureau anyway.
+
+Made with tools/usmap-gen.py: Albers equal-area projection, Alaska and Hawaii moved into insets,
+Douglas-Peucker simplified, coordinates rounded. The step pictures (img/howto-*.svg) are our own drawings.

@@ -1,0 +1,6 @@
+{
+  "name": "APEX Mesh OS for MeshCore 0.4.8.2 (full install)",
+  "version": "0.4.8.2",
+  "new_install_prompt_erase": true,
+  "builds": [ { "chipFamily": "ESP32-S3", "parts": [ { "path": "firmware/apex-mesh-os-v0.4.8.2-tdeck.bin", "offset": 0 } ] } ]
+}

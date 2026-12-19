@@ -1,0 +1,3 @@
+c1cf0192fe8531d3dc89e9924ae2283e2d41bacfb38e75bb798a02ad7b67aa98  apex-mesh-os-v0.4.8-tdeck.bin
+af25391ffaffa28b39895f8d41ce603ca4764c7ebed710d9f8cdee65e98be2a0  apex-mesh-os-v0.4.8-tdeck-app.bin
+7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f  otadata-blank.bin

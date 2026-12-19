@@ -1,0 +1,188 @@
+{
+ "default": "0.4.6",
+ "has_stable": false,
+ "versions": [
+  {
+   "version": "0.4.8.3",
+   "tag": "v0.4.8.3",
+   "channel": "test",
+   "date": "2026-12-19",
+   "summary": "TEST build. From Hugo's 0.4.8.1 field test: crash reports saved to the SD card by themselves, hang reports that name the stuck job, the zoom rule (never enlarged), faster map, Locate zoom fixed, clearer channel status.",
+   "manifest": "v/0.4.8.3/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.8.3",
+   "files": {
+    "full": "v/0.4.8.3/firmware/apex-mesh-os-v0.4.8.3-tdeck.bin",
+    "app": "v/0.4.8.3/firmware/apex-mesh-os-v0.4.8.3-tdeck-app.bin",
+    "otadata": "v/0.4.8.3/firmware/otadata-blank.bin",
+    "sums": "v/0.4.8.3/firmware/SHA256SUMS.txt"
+   }
+  },
+  {
+   "version": "0.4.8.2",
+   "tag": "v0.4.8.2",
+   "channel": "test",
+   "date": "2026-12-18",
+   "summary": "TEST build. Map polish from the 0.4.8.1 field test: no blank flash when zooming, Go to / Mark me here as small corner buttons (the big No GPS strip is gone), and the maps on your card marked when zoomed out.",
+   "manifest": "v/0.4.8.2/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.8.2",
+   "files": {
+    "full": "v/0.4.8.2/firmware/apex-mesh-os-v0.4.8.2-tdeck.bin",
+    "app": "v/0.4.8.2/firmware/apex-mesh-os-v0.4.8.2-tdeck-app.bin",
+    "otadata": "v/0.4.8.2/firmware/otadata-blank.bin",
+    "sums": "v/0.4.8.2/firmware/SHA256SUMS.txt"
+   }
+  },
+  {
+   "version": "0.4.8.1",
+   "tag": "v0.4.8.1",
+   "channel": "test",
+   "date": "2026-12-18",
+   "summary": "TEST build. Fixes the restart when a map download starts over Wi-Fi with Bluetooth on (B24) and the boot loop that followed with the SD card in (B25). Safe mode after 2 crashes in a row. Maps go on from a computer only (installer Step 5); USB drive mode and on-device Wi-Fi downloads are hidden for now.",
+   "manifest": "v/0.4.8.1/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.8.1",
+   "files": {
+    "full": "v/0.4.8.1/firmware/apex-mesh-os-v0.4.8.1-tdeck.bin",
+    "app": "v/0.4.8.1/firmware/apex-mesh-os-v0.4.8.1-tdeck-app.bin",
+    "otadata": "v/0.4.8.1/firmware/otadata-blank.bin",
+    "sums": "v/0.4.8.1/firmware/SHA256SUMS.txt"
+   }
+  },
+  {
+   "version": "0.4.8",
+   "tag": "v0.4.8",
+   "channel": "beta",
+   "date": "2026-12-17",
+   "summary": "Stability release: the map list loads again (all states), setup no longer restarts at Welcome, the SD card is always mounted after USB drive mode, drive mode never shows an empty drive or freezes the T-Deck, a hang watchdog with on-screen reports, and chat times that follow the time zone. No new features.",
+   "manifest": "v/0.4.8/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.8",
+   "files": {
+    "full": "v/0.4.8/firmware/apex-mesh-os-v0.4.8-tdeck.bin",
+    "app": "v/0.4.8/firmware/apex-mesh-os-v0.4.8-tdeck-app.bin",
+    "otadata": "v/0.4.8/firmware/otadata-blank.bin",
+    "sums": "v/0.4.8/firmware/SHA256SUMS.txt"
+   },
+   "warning": "Known problem on the T-Deck: starting a map download over Wi-Fi with Bluetooth on restarts it, and the queued download then restarts it at every boot (B24, B25). Use 0.4.6 until 0.4.8.1 is confirmed."
+  },
+  {
+   "version": "0.4.7",
+   "tag": "v0.4.7",
+   "channel": "beta",
+   "date": "2026-12-16",
+   "summary": "GPS + channels: a full GPS details screen (DMS and MGRS, sky plot, every satellite with its signal, your receiver by name, Share / Save waypoint / Copy / Reset GPS module), \"Channels in your area\" with the Florida Mesh list and one-tap Join (also in first-boot setup), a passive \"heard nearby\" list, faster map downloads, and USB drive mode to copy maps from a computer.",
+   "manifest": "v/0.4.7/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.7",
+   "files": {
+    "full": "v/0.4.7/firmware/apex-mesh-os-v0.4.7-tdeck.bin",
+    "app": "v/0.4.7/firmware/apex-mesh-os-v0.4.7-tdeck-app.bin",
+    "otadata": "v/0.4.7/firmware/otadata-blank.bin",
+    "sums": "v/0.4.7/firmware/SHA256SUMS.txt"
+   },
+   "warning": "Same problem as 0.4.8: a map download over Wi-Fi with Bluetooth on restarts the T-Deck (B24). Use 0.4.6 until 0.4.8.1 is confirmed."
+  },
+  {
+   "version": "0.4.6",
+   "tag": "v0.4.6",
+   "channel": "beta",
+   "date": "2026-12-16",
+   "summary": "Map + UX from the 0.4.4 drive test: the overview map is gray and your downloaded maps are in color, big +/- buttons bottom-left with zoom to 19 inside your maps, Locate / Follow / Re-center like Google Maps with a blue dot and heading arrow, the screen no longer stays dim after the screensaver (Auto-dim is off unless you turn it on), a small Public/Private chip in the chat header instead of the big banner, and the GPS tile opens GPS details.",
+   "manifest": "v/0.4.6/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.6",
+   "files": {
+    "full": "v/0.4.6/firmware/apex-mesh-os-v0.4.6-tdeck.bin",
+    "app": "v/0.4.6/firmware/apex-mesh-os-v0.4.6-tdeck-app.bin",
+    "otadata": "v/0.4.6/firmware/otadata-blank.bin",
+    "sums": "v/0.4.6/firmware/SHA256SUMS.txt"
+   }
+  },
+  {
+   "version": "0.4.5",
+   "tag": "v0.4.5",
+   "channel": "beta",
+   "date": "2026-12-16",
+   "summary": "The offline map works with no GPS ever: it opens on your installed region (never the empty ocean), a world + USA overview map lies under every region so zooming out always shows land, states and highways, and you can mark your spot by hand (Mark me here, long-press > I'm here), jump with Go to, and drop pins.",
+   "manifest": "v/0.4.5/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.5",
+   "files": {
+    "full": "v/0.4.5/firmware/apex-mesh-os-v0.4.5-tdeck.bin",
+    "app": "v/0.4.5/firmware/apex-mesh-os-v0.4.5-tdeck-app.bin",
+    "otadata": "v/0.4.5/firmware/otadata-blank.bin",
+    "sums": "v/0.4.5/firmware/SHA256SUMS.txt"
+   }
+  },
+  {
+   "version": "0.4.4",
+   "tag": "v0.4.4",
+   "channel": "beta",
+   "date": "2026-12-16",
+   "summary": "Map downloads survive SD card write errors silently (the card is unstuck and the write retried; the file is cut back to the last good block and resumed; a card remount and a bad-spot skip if the same place keeps failing), any error shown has \"Retry now\" and a countdown, an on-screen SD error log, a 2 GB card stress test, and \"Around me\" without a GPS fix explains what to do.",
+   "manifest": "v/0.4.4/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.4",
+   "files": {
+    "full": "v/0.4.4/firmware/apex-mesh-os-v0.4.4-tdeck.bin",
+    "app": "v/0.4.4/firmware/apex-mesh-os-v0.4.4-tdeck-app.bin",
+    "otadata": "v/0.4.4/firmware/otadata-blank.bin",
+    "sums": "v/0.4.4/firmware/SHA256SUMS.txt"
+   }
+  },
+  {
+   "version": "0.4.3",
+   "tag": "v0.4.3",
+   "channel": "beta",
+   "date": "2026-12-16",
+   "summary": "Map downloads to the microSD card are hardened (aligned writes, automatic retry and resume, real error messages instead of \"full?\"), Storage gets \"Test card write\" and \"Format card\", and the GPS degrades gracefully indoors (all constellations, used/in-view count, last known position and a hand-set position, both gray and never shared).",
+   "manifest": "v/0.4.3/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.3",
+   "files": {
+    "full": "v/0.4.3/firmware/apex-mesh-os-v0.4.3-tdeck.bin",
+    "app": "v/0.4.3/firmware/apex-mesh-os-v0.4.3-tdeck-app.bin",
+    "otadata": "v/0.4.3/firmware/otadata-blank.bin",
+    "sums": "v/0.4.3/firmware/SHA256SUMS.txt"
+   }
+  },
+  {
+   "version": "0.4.2",
+   "tag": "v0.4.2",
+   "channel": "beta",
+   "date": "2026-12-15",
+   "summary": "Fixes from the first 0.4.1 field test: the GPS icon no longer flips between Fix and Searching, \"Download maps\" on the Map tab works (touch and trackball), and the time zone can no longer be skipped (banner on the Map tab, amber clock hint everywhere).",
+   "manifest": "v/0.4.2/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.2",
+   "files": {
+    "full": "v/0.4.2/firmware/apex-mesh-os-v0.4.2-tdeck.bin",
+    "app": "v/0.4.2/firmware/apex-mesh-os-v0.4.2-tdeck-app.bin",
+    "otadata": "v/0.4.2/firmware/otadata-blank.bin",
+    "sums": "v/0.4.2/firmware/SHA256SUMS.txt"
+   }
+  },
+  {
+   "version": "0.4.1",
+   "tag": "v0.4.1",
+   "channel": "beta",
+   "date": "2026-12-15",
+   "summary": "Time zone banner and GPS prompt (no more silent UTC), clear GPS status icon and GPS page, new lock screen (APEX logo, status row, notifications), map regions from maps.apexhq.cloud out of the box, installer with Stable/Beta channels.",
+   "manifest": "v/0.4.1/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.1",
+   "files": {
+    "full": "v/0.4.1/firmware/apex-mesh-os-v0.4.1-tdeck.bin",
+    "app": "v/0.4.1/firmware/apex-mesh-os-v0.4.1-tdeck-app.bin",
+    "otadata": "v/0.4.1/firmware/otadata-blank.bin",
+    "sums": "v/0.4.1/firmware/SHA256SUMS.txt"
+   }
+  },
+  {
+   "version": "0.4.0",
+   "tag": "v0.4.0",
+   "channel": "beta",
+   "date": "2026-12-14",
+   "summary": "Offline-first maps by region (City/County/State/Country) on the microSD card, a Storage page that explains the card, time zones with automatic daylight saving, two new setup-wizard steps, and a screen-saver logo.",
+   "manifest": "v/0.4.0/manifest.json",
+   "release_url": "https://github.com/xxdjhugoxx/apex-mesh-os/releases/tag/v0.4.0",
+   "files": {
+    "full": "v/0.4.0/firmware/apex-mesh-os-v0.4.0-tdeck.bin",
+    "app": "v/0.4.0/firmware/apex-mesh-os-v0.4.0-tdeck-app.bin",
+    "otadata": "v/0.4.0/firmware/otadata-blank.bin",
+    "sums": "v/0.4.0/firmware/SHA256SUMS.txt"
+   }
+  }
+ ]
+}
